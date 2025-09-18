@@ -53,7 +53,8 @@
 
 ### `transcription`
 - Default: `faster-whisper` local models (`base`, `medium`, `large-v3`).
-- Optional providers: OpenAI Whisper API, Deepgram, AssemblyAI. Provider chosen via config environment variables.
+- Optional providers: `gpt-4o-transcribe` (OpenAI), classic OpenAI Whisper API, external HTTP services. Provider chosen via config environment variables.
+- `gpt-4o-transcribe` path handles automatic chunking for files larger than 25 MB and merges segment timestamps back into a `TranscriptBundle`.
 - Returns `TranscriptBundle` → segments + words + diarization labels.
 
 ### `edit_logic`
@@ -70,7 +71,7 @@
 ### `llm`
 - Thin provider layer (OpenAI, Anthropic, local models via `llama.cpp`).
 - Tasks: generate summaries, highlight reels, B-roll prompt suggestions.
-- GPT-4o script doctor receives timestamped transcript text plus heuristic candidate windows, returns polished script + JSON removal spans restricted to those windows, keeping total removal and span length within configured limits.
+- GPT-4.1 script doctor receives timestamped transcript text plus heuristic candidate windows, returns polished script + JSON removal spans restricted to those windows, keeping total removal and span length within configured limits.
 
 ### `broll`
 - Consumes transcript + chapter markers to create keyword queries.

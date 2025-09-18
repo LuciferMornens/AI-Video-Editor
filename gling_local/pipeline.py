@@ -5,7 +5,7 @@ import logging
 import uuid
 from dataclasses import asdict
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from . import edit_logic, media
 from .broll import BrollSuggester
@@ -104,6 +104,25 @@ class PipelineOrchestrator:
         transcript_path.write_text(json.dumps(transcript_json, indent=2))
         run_logger.debug("Transcript saved at %s", transcript_path)
 
+        # Persist human-readable transcripts for inspection/debugging.
+        transcript_plain = "\n".join(
+            segment.text.strip() for segment in transcript.segments if segment.text.strip()
+        )
+        plain_path = paths["transcripts"] / "original_transcript.txt"
+        plain_path.write_text(transcript_plain)
+        run_logger.debug("Plain transcript saved at %s", plain_path)
+
+        stamped_lines: List[str] = []
+        for segment in transcript.segments:
+            text = segment.text.strip()
+            if not text:
+                continue
+            stamped_lines.append(f"[{segment.start:.2f}-{segment.end:.2f}] {text}")
+        provider_label = self.config.transcription_provider.replace(" ", "_")
+        provider_path = paths["transcripts"] / f"{provider_label}_transcript.txt"
+        provider_path.write_text("\n".join(stamped_lines))
+        run_logger.debug("Provider transcript saved at %s", provider_path)
+
         run_logger.info("Computing heuristic cut list …")
         filler_cuts = edit_logic.detect_filler_cuts(transcript, self.config)
         pause_cuts = edit_logic.detect_pause_cuts(transcript, self.config)
@@ -125,6 +144,7 @@ class PipelineOrchestrator:
         llm_dump_file: Optional[Path] = None
         clean_script_path: Optional[Path] = None
         decision_clean_script: Optional[str] = None
+
         if self.config.llm_cut_refine and self.config.llm_provider != "none":
             try:
                 decision = self.llm.refine_cuts(transcript, heuristic_cuts, self.config)

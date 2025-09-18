@@ -1,13 +1,25 @@
 from __future__ import annotations
 
+import re
+import string
 from typing import Iterable, List
 
 from .config import PipelineConfig
 from .types import CutSpan, TranscriptBundle, TranscriptWord
 
 
+_PUNCT_TABLE = str.maketrans("", "", string.punctuation)
+
+
 def _normalize(word: str) -> str:
-    return word.strip().lower()
+    base = word.strip().lower()
+    if not base:
+        return ""
+    base = base.translate(_PUNCT_TABLE)
+    base = re.sub(r"\s+", "", base)
+    while len(base) > 1 and len(set(base[-2:])) == 1 and base[-1] in {"m", "h", "a"}:
+        base = base[:-1]
+    return base
 
 
 def detect_filler_cuts(transcript: TranscriptBundle, config: PipelineConfig) -> List[CutSpan]:

@@ -1,0 +1,25 @@
+# Virtual environments
+.venv/
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
+# Local configuration / secrets
+.env
+.env.*
+!.env.example
+
+# Runtime outputs
+runs/
+
+# IDE/editor files
+.DS_Store
+.vscode/
+.idea/
+

@@ -83,17 +83,36 @@ class NullLLMClient(LLMClient):
 
 
 class OpenAILLMClient(LLMClient):
-    def __init__(self, api_key: str, model: Optional[str]) -> None:
+    def __init__(self, config: PipelineConfig) -> None:
         from openai import OpenAI
 
-        self.client = OpenAI(api_key=api_key)
-        self.model = model or "gpt-4o"
+        if not config.openai_api_key:
+            raise ValueError("OPENAI_API_KEY required for OpenAI provider")
+        self.client = OpenAI(api_key=config.openai_api_key)
+        self.config = config
+        self.model = config.llm_model or "gpt-5"
 
     def _chat(self, prompt: str, system: str) -> str:
-        response = self.client.responses.create(
-            model=self.model,
-            input=[{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-        )
+        reasoning = None
+        if self.config.llm_reasoning_effort:
+            reasoning = {"effort": self.config.llm_reasoning_effort}
+        text_settings = None
+        if self.config.llm_verbosity:
+            text_settings = {"verbosity": self.config.llm_verbosity}
+
+        request_kwargs: dict[str, object] = {
+            "model": self.model,
+            "input": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ],
+        }
+        if reasoning:
+            request_kwargs["reasoning"] = reasoning
+        if text_settings:
+            request_kwargs["text"] = text_settings
+
+        response = self.client.responses.create(**request_kwargs)
         return response.output_text
 
     def suggest_titles(self, transcript: TranscriptBundle, num_options: int = 3) -> List[LLMResponse]:
@@ -128,9 +147,12 @@ class OpenAILLMClient(LLMClient):
             transcript_lines.append(f"[{segment.start:.2f}-{segment.end:.2f}] {text}")
 
         transcript_text = "\n".join(transcript_lines)
-        limit = max(1000, config.llm_transcript_max_chars)
+        raw_limit = config.llm_transcript_max_chars
+        limit = None
+        if raw_limit is not None and raw_limit > 0:
+            limit = max(1000, raw_limit)
         was_truncated = False
-        if len(transcript_text) > limit:
+        if limit is not None and len(transcript_text) > limit:
             transcript_text = transcript_text[:limit]
             transcript_text += "\n...[TRUNCATED]"
             was_truncated = True
@@ -145,7 +167,12 @@ class OpenAILLMClient(LLMClient):
         system_prompt = (
             "You are a senior video editor and script doctor. "
             "Polish transcripts for professional delivery, removing filler noise, redundant takes, "
-            "and obvious mistakes while preserving natural pacing and breathing." 
+            "and obvious mistakes while preserving natural pacing and breathing. "
+            "You always confirm the speaker finishes a thought before trimming, and you prefer "
+            "rewriting important but messy phrasing over deleting it. "
+            "You actively collapse redundant phrases, stacked qualifiers, and repeated disclaimers so the script stays tight without losing meaning. "
+            "All cut boundaries must land on audible pauses, sentence breaks, or silence—never "
+            "in the middle of words or while an idea is still unfolding."
         )
         duration = transcript.duration
         keep_ratio = (1 - config.llm_cut_max_ratio) * 100
@@ -168,10 +195,15 @@ class OpenAILLMClient(LLMClient):
             "Tasks:\n"
             "1. Rewrite the transcript so it is grammatically clean and professional.\n"
             "2. Identify only the stretches that should be removed from the FINAL video (redundant lines, false starts, filler noise, long dead air).\n"
-            "3. Preserve necessary breathing room and natural pacing.\n"
-            "4. Produce concise reasons for any removal.\n"
+            "   - If a passage contains unique information, keep it and rewrite it cleanly instead of deleting it.\n"
+            "   - If you remove one instance of a repeated idea, keep the strongest delivery of that idea.\n"
+            "   - Merge repetitive phrasing inside a kept sentence (e.g., stacked \"like\", \"basically\", \"you know\") so the line is concise.\n"
+            "3. Preserve necessary breathing room and natural pacing; extend or shrink recommendations to land on natural pauses so you never cut mid-word or mid-sentence.\n"
+            "4. When the speaker fully repeats an explanation, drop the weaker repetition and smooth the transition in the clean script so the story still flows.\n"
+            "5. Produce concise reasons for any removal and include a confidence score between 0.0 and 1.0.\n"
             "{single_word_rule}\n"
             "- Every removal MUST overlap at least one candidate window listed below. You may extend a window by at most {extend_window:.2f}s on either side to land on natural pauses.\n"
+            "- If none of the candidate windows cover a needed fix, describe the issue in 'notes' but do not invent a new interval.\n"
             "- Do not recommend any single removal longer than {max_duration:.2f}s; break longer issues into multiple spans or rewrite them instead.\n\n"
             "Return ONLY strict JSON with keys: 'clean_script' (string), 'remove_segments' (array of objects with start/end/reason/confidence), optional 'notes'.\n"
             "Do not include conversational text outside JSON.\n\n"
@@ -307,9 +339,7 @@ class OpenAILLMClient(LLMClient):
 
 def build_llm_client(config: PipelineConfig) -> LLMClient:
     if config.llm_provider == "openai":
-        if not config.openai_api_key:
-            raise ValueError("OPENAI_API_KEY required for OpenAI provider")
-        return OpenAILLMClient(api_key=config.openai_api_key, model=config.llm_model)
+        return OpenAILLMClient(config)
     return NullLLMClient()
 
 

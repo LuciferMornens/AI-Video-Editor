@@ -12,14 +12,25 @@ class PipelineConfig(BaseModel):
 
     working_dir: Path = Field(default=Path("runs"))
     transcription_provider: Literal[
-        "faster_whisper", "openai_whisper", "external"
+        "faster_whisper",
+        "openai_whisper",
+        "external",
+        "deepgram_nova",
     ] = "faster_whisper"
     whisper_model_size: str = "medium"
     openai_api_key: Optional[str] = None
+    deepgram_api_key: Optional[str] = None
+    deepgram_model: str = "nova-3"
+    deepgram_smart_format: bool = True
+    deepgram_punctuate: bool = True
+    deepgram_filler_words: bool = True
     filler_words: List[str] = Field(
         default_factory=lambda: [
             "um",
             "uh",
+            "umm",
+            "uhh",
+            "uhm",
             "you know",
             "like",
             "i mean",
@@ -29,6 +40,15 @@ class PipelineConfig(BaseModel):
             "right",
             "kind of",
             "sort of",
+            "ah",
+            "aah",
+            "aaah",
+            "ahh",
+            "ahhh",
+            "mhm",
+            "mm",
+            "mmm",
+            "hmm",
         ]
     )
     filler_padding_sec: float = 0.15
@@ -36,14 +56,16 @@ class PipelineConfig(BaseModel):
     max_pause_merge_gap_sec: float = 0.1
     remove_silence: bool = True
     llm_provider: Literal["openai", "anthropic", "ollama", "none"] = "none"
-    llm_model: str | None = "gpt-4o"
+    llm_model: str | None = "gpt-5"
     llm_cut_refine: bool = True
     llm_cut_max_ratio: float = 0.35
     llm_cut_min_duration: float = 1.5
     llm_cut_allow_single_words: bool = False
     llm_cut_max_duration: float = 15.0
     llm_cut_extend_sec: float = 1.0
-    llm_transcript_max_chars: int = 12000
+    llm_transcript_max_chars: int | None = None
+    llm_reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = "low"
+    llm_verbosity: Literal["low", "medium", "high"] | None = "low"
     broll_provider: Literal["pexels", "storyblocks", "none"] = "none"
     pexels_api_key: Optional[str] = None
     log_level: str = "INFO"
@@ -69,6 +91,16 @@ class PipelineConfig(BaseModel):
             kwargs["whisper_model_size"] = env_val
         if env_val := getenv("OPENAI_API_KEY"):
             kwargs["openai_api_key"] = env_val
+        if env_val := getenv("DEEPGRAM_API_KEY"):
+            kwargs["deepgram_api_key"] = env_val
+        if env_val := getenv("GLING_DEEPGRAM_MODEL"):
+            kwargs["deepgram_model"] = env_val
+        if env_val := getenv("GLING_DEEPGRAM_SMART_FORMAT"):
+            kwargs["deepgram_smart_format"] = env_val.lower() in {"1", "true", "yes", "on"}
+        if env_val := getenv("GLING_DEEPGRAM_PUNCTUATE"):
+            kwargs["deepgram_punctuate"] = env_val.lower() in {"1", "true", "yes", "on"}
+        if env_val := getenv("GLING_DEEPGRAM_FILLER_WORDS"):
+            kwargs["deepgram_filler_words"] = env_val.lower() in {"1", "true", "yes", "on"}
         if env_val := getenv("GLING_LLM_PROVIDER"):
             kwargs["llm_provider"] = env_val
         if env_val := getenv("GLING_LLM_MODEL"):
@@ -86,7 +118,16 @@ class PipelineConfig(BaseModel):
         if env_val := getenv("GLING_LLM_CUT_EXTEND_SEC"):
             kwargs["llm_cut_extend_sec"] = float(env_val)
         if env_val := getenv("GLING_LLM_TRANSCRIPT_MAX_CHARS"):
-            kwargs["llm_transcript_max_chars"] = int(env_val)
+            parsed = int(env_val)
+            kwargs["llm_transcript_max_chars"] = parsed if parsed > 0 else None
+        if env_val := getenv("GLING_LLM_REASONING_EFFORT"):
+            lowered = env_val.lower()
+            if lowered in {"minimal", "low", "medium", "high"}:
+                kwargs["llm_reasoning_effort"] = lowered
+        if env_val := getenv("GLING_LLM_VERBOSITY"):
+            lowered = env_val.lower()
+            if lowered in {"low", "medium", "high"}:
+                kwargs["llm_verbosity"] = lowered
         if env_val := getenv("GLING_BROLL_PROVIDER"):
             kwargs["broll_provider"] = env_val
         if env_val := getenv("PEXELS_API_KEY"):

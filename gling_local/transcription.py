@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import mimetypes
 from pathlib import Path
 from typing import List, Optional
 
@@ -98,6 +99,121 @@ class OpenAIWhisperProvider(TranscriptionProvider):
         )
 
 
+class DeepgramNovaProvider(TranscriptionProvider):
+    def __init__(self, config: PipelineConfig) -> None:
+        from deepgram import DeepgramClient, PrerecordedOptions
+
+        if not config.deepgram_api_key:
+            raise ValueError("DEEPGRAM_API_KEY must be set for deepgram_nova provider")
+        self.client = DeepgramClient(api_key=config.deepgram_api_key)
+        self.config = config
+        self._options_factory = PrerecordedOptions
+
+    def _guess_mimetype(self, audio_path: Path) -> str:
+        mime, _ = mimetypes.guess_type(str(audio_path))
+        return mime or "audio/wav"
+
+    def _build_options(self, language: Optional[str]) -> object:
+        kwargs: dict[str, object] = {
+            "model": self.config.deepgram_model,
+            "smart_format": self.config.deepgram_smart_format,
+            "filler_words": self.config.deepgram_filler_words,
+            "utterances": True,
+        }
+        if not self.config.deepgram_smart_format:
+            kwargs["punctuate"] = self.config.deepgram_punctuate
+        if language:
+            kwargs["language"] = language
+        return self._options_factory(**kwargs)
+
+    def transcribe(self, audio_path: Path, language: Optional[str] = None) -> TranscriptBundle:
+        options = self._build_options(language)
+        mimetype_hint = self._guess_mimetype(audio_path)
+        with audio_path.open("rb") as fd:
+            buffer = fd.read()
+        source = {"buffer": buffer, "mimetype": mimetype_hint}
+        response = self.client.listen.rest.v("1").transcribe_file(source, options)
+
+        duration = 0.0
+        segments: List[TranscriptSegment] = []
+        detected_language: Optional[str] = None
+
+        if getattr(response, "metadata", None) and getattr(response.metadata, "duration", None):
+            duration = float(response.metadata.duration)
+        results = getattr(response, "results", None)
+
+        if results and getattr(results, "channels", None):
+            channel = results.channels[0]
+            if getattr(channel, "detected_language", None):
+                detected_language = channel.detected_language
+
+        if results and getattr(results, "utterances", None):
+            for utterance in results.utterances:
+                words: List[TranscriptWord] = []
+                for word in getattr(utterance, "words", []) or []:
+                    text = word.word.strip()
+                    if not text:
+                        continue
+                    words.append(
+                        TranscriptWord(
+                            start=float(word.start),
+                            end=float(word.end),
+                            text=text,
+                            confidence=float(word.confidence) if word.confidence is not None else None,
+                        )
+                    )
+                text = utterance.transcript.strip()
+                segments.append(
+                    TranscriptSegment(
+                        start=float(utterance.start),
+                        end=float(utterance.end),
+                        text=text,
+                        words=words,
+                    )
+                )
+
+        if not segments and results and getattr(results, "channels", None):
+            channel = results.channels[0]
+            alternative = channel.alternatives[0] if channel.alternatives else None
+            if alternative:
+                words: List[TranscriptWord] = []
+                for word in getattr(alternative, "words", []) or []:
+                    text = word.word.strip()
+                    if not text:
+                        continue
+                    words.append(
+                        TranscriptWord(
+                            start=float(word.start),
+                            end=float(word.end),
+                            text=text,
+                            confidence=float(word.confidence) if word.confidence is not None else None,
+                        )
+                    )
+                segments.append(
+                    TranscriptSegment(
+                        start=words[0].start if words else 0.0,
+                        end=words[-1].end if words else 0.0,
+                        text=alternative.transcript.strip(),
+                        words=words,
+                    )
+                )
+
+        if not segments:
+            LOGGER.warning("Deepgram transcription returned no segments; falling back to faster_whisper")
+            fallback = FasterWhisperProvider(self.config.whisper_model_size)
+            return fallback.transcribe(audio_path, language=language)
+
+        segments.sort(key=lambda seg: seg.start)
+        if duration <= 0.0:
+            duration = max((segments[-1].end if segments else 0.0), duration)
+
+        return TranscriptBundle(
+            duration=duration,
+            language=detected_language or language or "unknown",
+            segments=segments,
+        )
+
+
 class ExternalProvider(TranscriptionProvider):
     def __init__(self, endpoint: str, api_key: Optional[str] = None) -> None:
         import httpx
@@ -146,6 +262,8 @@ def build_transcriber(config: PipelineConfig) -> TranscriptionProvider:
         if not config.openai_api_key:
             raise ValueError("OPENAI_API_KEY must be set for openai_whisper provider")
         return OpenAIWhisperProvider(api_key=config.openai_api_key)
+    if config.transcription_provider == "deepgram_nova":
+        return DeepgramNovaProvider(config)
     if config.transcription_provider == "external":
         from os import getenv
 
@@ -160,6 +278,7 @@ __all__ = [
     "TranscriptionProvider",
     "FasterWhisperProvider",
     "OpenAIWhisperProvider",
+    "DeepgramNovaProvider",
     "ExternalProvider",
     "build_transcriber",
 ]

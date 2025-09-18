@@ -3,11 +3,11 @@
 This repository provides a local-first replica of the core productivity features offered by [gling.ai](https://www.gling.ai/): automatic transcription, filler-word and silence removal, LLM-assisted script polish, and b-roll cue suggestions. Everything runs on your workstation so you can keep creative workflows private.
 
 ## Features
-- High-quality transcription via local `faster-whisper` (with optional OpenAI Whisper fallback).
+- High-quality transcription via Deepgram Nova (smart format + filler capture) with optional local `faster-whisper` or OpenAI fallback.
 - Intelligent cut detection that combines filler-word patterns and adaptive silence removal.
 - Automatic render using `ffmpeg` with concatenated keep segments.
 - Creative assists: AI-generated title ideas and b-roll search prompts with optional Pexels lookup.
-- GPT-4o script doctor that rewrites the transcript, flags redundant stretches, and drives precision cuts while keeping breathing room.
+- GPT-5 script doctor (low reasoning mode) that rewrites the transcript, flags redundant stretches, and drives precision cuts while keeping breathing room.
 - LLM-guided cut refinement plus full per-run logging (`runs/<id>/artifacts/pipeline.log`) capturing transcription stats, AI prompts/responses, edited script, and render steps.
 - Full per-run logging (written to `runs/<id>/artifacts/pipeline.log`) capturing transcription stats, heuristic decisions, LLM prompts/responses, and render steps.
 - CLI and FastAPI services for automation or integration into existing pipelines.
@@ -30,13 +30,20 @@ cp .env.example .env  # then edit with your keys/preferences
 ### Environment
 Set environment variables to select providers:
 ```bash
-export GLING_TRANSCRIPTION_PROVIDER=faster_whisper  # or openai_whisper
-export GLING_WHISPER_MODEL=medium
-export OPENAI_API_KEY=sk-...                        # if using OpenAI
-export GLING_LLM_PROVIDER=openai                   # enable GPT-4o editing
-export GLING_LLM_MODEL=gpt-4o                      # default model
+export GLING_TRANSCRIPTION_PROVIDER=deepgram_nova    # set faster_whisper if you prefer local inference
+export DEEPGRAM_API_KEY=dg-...                       # required for Deepgram Nova
+export GLING_DEEPGRAM_MODEL=nova-3                   # pick nova-2, nova-3, or domain-specific models
+export GLING_DEEPGRAM_SMART_FORMAT=true              # auto casing + punctuation
+export GLING_DEEPGRAM_PUNCTUATE=true                 # only used when smart_format=false
+export GLING_DEEPGRAM_FILLER_WORDS=true              # surface "uh/um" tokens for heuristics
+export GLING_WHISPER_MODEL=medium                    # still used if you switch back to faster_whisper
+export OPENAI_API_KEY=sk-...                         # if using OpenAI LLMs
+export GLING_LLM_PROVIDER=openai                   # enable GPT-5 editing
+export GLING_LLM_MODEL=gpt-5                      # default model
 export GLING_LLM_CUT_REFINE=true                   # keep LLM guardrails on
-export GLING_LLM_TRANSCRIPT_MAX_CHARS=12000        # truncate prompt if needed
+export GLING_LLM_TRANSCRIPT_MAX_CHARS=0            # 0 = send full transcript to GPT-5
+export GLING_LLM_REASONING_EFFORT=low              # leverage GPT-5 low reasoning mode
+export GLING_LLM_VERBOSITY=low                     # concise JSON responses
 export GLING_LLM_CUT_MAX_DURATION=15               # longest allowed removal
 export GLING_LLM_CUT_EXTEND_SEC=1.0                # window padding for cuts
 export GLING_LOG_LEVEL=DEBUG                       # capture detailed traces

@@ -44,6 +44,12 @@ export GLING_LLM_CUT_REFINE=true                   # keep LLM guardrails on
 export GLING_LLM_TRANSCRIPT_MAX_CHARS=0            # 0 = send full transcript to GPT-5
 export GLING_LLM_REASONING_EFFORT=low              # leverage GPT-5 low reasoning mode
 export GLING_LLM_VERBOSITY=low                     # concise JSON responses
+export GLING_RENDER_VIDEO_CODEC=libx264            # rendering codec (filters require re-encode)
+export GLING_RENDER_VIDEO_CRF=14                   # lower CRF = higher quality (default 14)
+export GLING_RENDER_VIDEO_PRESET=slow              # x264 preset for higher quality / compression
+export GLING_RENDER_AUDIO_CODEC=aac                # audio codec after fades
+export GLING_RENDER_AUDIO_BITRATE=192k             # target audio bitrate
+export GLING_RENDER_PIX_FMT=yuv420p                # ensure broad compatibility
 export GLING_LLM_CUT_MAX_DURATION=15               # longest allowed removal
 export GLING_LLM_CUT_EXTEND_SEC=1.0                # window padding for cuts
 export GLING_LOG_LEVEL=DEBUG                       # capture detailed traces

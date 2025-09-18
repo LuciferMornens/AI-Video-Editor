@@ -9,6 +9,7 @@ from typing import Iterable, List
 from .types import CutSpan
 
 FFMPEG_BIN = "ffmpeg"
+AUDIO_FADE_SEC = 0.05
 
 
 def extract_audio(video_path: Path, target_dir: Path) -> Path:
@@ -65,7 +66,10 @@ def render_video_with_cuts(
     output_path: Path,
     codec: str = "libx264",
     audio_codec: str = "aac",
-    crf: int = 18,
+    crf: int = 14,
+    preset: str = "slow",
+    audio_bitrate: str | None = "192k",
+    pix_fmt: str | None = "yuv420p",
 ) -> Path:
     if not keep_segments:
         raise ValueError("keep_segments is empty; refusing to render an empty video")
@@ -73,12 +77,19 @@ def render_video_with_cuts(
     filter_parts: List[str] = []
     concat_inputs: List[str] = []
     for idx, (start, end) in enumerate(keep_segments):
+        duration = max(0.0, end - start)
+        fade = min(AUDIO_FADE_SEC, max(duration / 2 - 1e-3, 0.0))
         filter_parts.append(
             f"[0:v]trim=start={start:.3f}:end={end:.3f},setpts=PTS-STARTPTS[v{idx}]"
         )
-        filter_parts.append(
-            f"[0:a]atrim=start={start:.3f}:end={end:.3f},asetpts=PTS-STARTPTS[a{idx}]"
+        audio_trim = (
+            f"[0:a]atrim=start={start:.3f}:end={end:.3f},asetpts=PTS-STARTPTS"
         )
+        if fade > 0:
+            audio_trim += (
+                f",afade=t=in:d={fade:.3f},afade=t=out:st={max(duration - fade, 0.0):.3f}:d={fade:.3f}"
+            )
+        filter_parts.append(f"{audio_trim}[a{idx}]")
         concat_inputs.append(f"[v{idx}][a{idx}]")
 
     filter_parts.append(
@@ -104,11 +115,15 @@ def render_video_with_cuts(
         "-crf",
         str(crf),
         "-preset",
-        "medium",
+        preset,
         "-c:a",
         audio_codec,
-        str(output_path),
     ]
+    if audio_bitrate:
+        cmd.extend(["-b:a", audio_bitrate])
+    if pix_fmt:
+        cmd.extend(["-pix_fmt", pix_fmt])
+    cmd.append(str(output_path))
     subprocess.run(cmd, check=True)
     return output_path
 

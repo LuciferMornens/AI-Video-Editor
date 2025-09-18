@@ -133,6 +133,17 @@ class PipelineOrchestrator:
             "Pause cuts=%d total=%.2fs", len(pause_cuts), sum(c.duration for c in pause_cuts)
         )
         heuristic_cuts = edit_logic.merge_cuts(filler_cuts, pause_cuts)
+        forced_filler_cuts: List[CutSpan] = []
+        for cut in heuristic_cuts:
+            tokens = {token.strip() for token in cut.reason.split(",")}
+            if any(token.startswith("filler") for token in tokens):
+                forced_filler_cuts.append(cut)
+        if forced_filler_cuts:
+            run_logger.debug(
+                "Forced filler cuts=%d total=%.2fs",
+                len(forced_filler_cuts),
+                sum(c.duration for c in forced_filler_cuts),
+            )
         run_logger.info(
             "Heuristic cuts merged=%d total_removed=%.2fs",
             len(heuristic_cuts),
@@ -152,7 +163,9 @@ class PipelineOrchestrator:
                     log_blob(run_logger, "LLM cut prompt", decision.raw_prompt, self.config.log_max_chars)
                 if decision.raw_response:
                     log_blob(run_logger, "LLM cut response", decision.raw_response, self.config.log_max_chars)
-                final_cuts = edit_logic.merge_cuts(decision.cuts)
+                llm_cuts = decision.cuts or []
+                combined_cuts = llm_cuts + forced_filler_cuts
+                final_cuts = edit_logic.merge_cuts(combined_cuts)
                 used_llm = bool(decision.cuts)
                 if decision.clean_script:
                     clean_script_path = paths["artifacts"] / "clean_script.txt"
@@ -203,7 +216,17 @@ class PipelineOrchestrator:
         if render:
             run_logger.info("Rendering output video …")
             rendered_path = paths["artifacts"] / f"{video_path.stem}_cut.mp4"
-            media.render_video_with_cuts(staged_video, keep_segments, rendered_path)
+            media.render_video_with_cuts(
+                staged_video,
+                keep_segments,
+                rendered_path,
+                codec=self.config.render_video_codec,
+                audio_codec=self.config.render_audio_codec,
+                crf=self.config.render_video_crf,
+                preset=self.config.render_video_preset,
+                audio_bitrate=self.config.render_audio_bitrate,
+                pix_fmt=self.config.render_pix_fmt,
+            )
             run_logger.info("Rendered video → %s", rendered_path)
 
         metadata: Dict[str, object] = {

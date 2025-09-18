@@ -31,6 +31,8 @@ class PipelineConfig(BaseModel):
             "umm",
             "uhh",
             "uhm",
+            "eh",
+            "er",
             "you know",
             "like",
             "i mean",
@@ -46,9 +48,11 @@ class PipelineConfig(BaseModel):
             "ahh",
             "ahhh",
             "mhm",
+            "hm",
+            "hmm",
             "mm",
             "mmm",
-            "hmm",
+            "huh",
         ]
     )
     filler_padding_sec: float = 0.15
@@ -66,6 +70,12 @@ class PipelineConfig(BaseModel):
     llm_transcript_max_chars: int | None = None
     llm_reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = "low"
     llm_verbosity: Literal["low", "medium", "high"] | None = "low"
+    render_video_codec: str = "libx264"
+    render_video_crf: int = 14
+    render_video_preset: str = "slow"
+    render_audio_codec: str = "aac"
+    render_audio_bitrate: str | None = "192k"
+    render_pix_fmt: str | None = "yuv420p"
     broll_provider: Literal["pexels", "storyblocks", "none"] = "none"
     pexels_api_key: Optional[str] = None
     log_level: str = "INFO"
@@ -128,6 +138,18 @@ class PipelineConfig(BaseModel):
             lowered = env_val.lower()
             if lowered in {"low", "medium", "high"}:
                 kwargs["llm_verbosity"] = lowered
+        if env_val := getenv("GLING_RENDER_VIDEO_CODEC"):
+            kwargs["render_video_codec"] = env_val
+        if env_val := getenv("GLING_RENDER_VIDEO_CRF"):
+            kwargs["render_video_crf"] = int(env_val)
+        if env_val := getenv("GLING_RENDER_VIDEO_PRESET"):
+            kwargs["render_video_preset"] = env_val
+        if env_val := getenv("GLING_RENDER_AUDIO_CODEC"):
+            kwargs["render_audio_codec"] = env_val
+        if env_val := getenv("GLING_RENDER_AUDIO_BITRATE"):
+            kwargs["render_audio_bitrate"] = env_val
+        if env_val := getenv("GLING_RENDER_PIX_FMT"):
+            kwargs["render_pix_fmt"] = env_val
         if env_val := getenv("GLING_BROLL_PROVIDER"):
             kwargs["broll_provider"] = env_val
         if env_val := getenv("PEXELS_API_KEY"):

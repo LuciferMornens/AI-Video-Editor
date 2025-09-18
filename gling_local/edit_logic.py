@@ -5,7 +5,7 @@ import string
 from typing import Iterable, List
 
 from .config import PipelineConfig
-from .types import CutSpan, TranscriptBundle, TranscriptWord
+from .types import CutSpan, TranscriptBundle, TranscriptSegment, TranscriptWord
 
 
 _PUNCT_TABLE = str.maketrans("", "", string.punctuation)
@@ -100,4 +100,58 @@ def merge_cuts(*cut_groups: Iterable[CutSpan]) -> List[CutSpan]:
     return merged
 
 
-__all__ = ["detect_filler_cuts", "detect_pause_cuts", "merge_cuts"]
+def remove_spans_from_transcript(
+    transcript: TranscriptBundle, spans: Iterable[CutSpan]
+) -> TranscriptBundle:
+    span_list = list(spans)
+    if not span_list:
+        return transcript
+
+    def _overlaps(word: TranscriptWord) -> bool:
+        for span in span_list:
+            if word.end <= span.start or word.start >= span.end:
+                continue
+            return True
+        return False
+
+    new_segments: List[TranscriptSegment] = []
+    for segment in transcript.segments:
+        filtered_words: List[TranscriptWord] = []
+        for word in segment.words:
+            if _overlaps(word):
+                continue
+            filtered_words.append(
+                TranscriptWord(
+                    start=word.start,
+                    end=word.end,
+                    text=word.text,
+                    confidence=word.confidence,
+                )
+            )
+        if filtered_words:
+            text = " ".join(word.text for word in filtered_words)
+        else:
+            text = ""
+        new_segments.append(
+            TranscriptSegment(
+                start=segment.start,
+                end=segment.end,
+                text=text,
+                words=filtered_words,
+                speaker=segment.speaker,
+            )
+        )
+
+    return TranscriptBundle(
+        duration=transcript.duration,
+        language=transcript.language,
+        segments=new_segments,
+    )
+
+
+__all__ = [
+    "detect_filler_cuts",
+    "detect_pause_cuts",
+    "merge_cuts",
+    "remove_spans_from_transcript",
+]

@@ -158,11 +158,13 @@ class OpenAILLMClient(LLMClient):
             was_truncated = True
 
         candidate_lines: List[str] = []
-        for idx, cut in enumerate(existing_cuts, start=1):
-            candidate_lines.append(
-                f"{idx}. {{\"start\": {cut.start:.2f}, \"end\": {cut.end:.2f}, \"reason\": \"{cut.reason}\"}}"
-            )
-        candidate_text = "\n".join(candidate_lines) if candidate_lines else "(none)"
+        candidate_text = ""
+        if existing_cuts:
+            for idx, cut in enumerate(existing_cuts, start=1):
+                candidate_lines.append(
+                    f"{idx}. {{\"start\": {cut.start:.2f}, \"end\": {cut.end:.2f}, \"reason\": \"{cut.reason}\"}}"
+                )
+            candidate_text = "\n".join(candidate_lines)
 
         system_prompt = (
             "You are a senior video editor and script doctor. "
@@ -188,6 +190,22 @@ class OpenAILLMClient(LLMClient):
             else "Avoid proposing cuts shorter than {min_duration:.2f}s; rewrite them inside the clean script instead."
         ).format(min_duration=min_duration)
 
+        if existing_cuts:
+            window_guidance = (
+                "- Every removal MUST overlap at least one candidate window listed below. You may extend a window by at most {extend_window:.2f}s on either side to land on natural pauses.\n"
+                "- If none of the candidate windows cover a needed fix, describe the issue in 'notes' but do not invent a new interval.\n"
+            ).format(extend_window=extend_window)
+            candidate_section = (
+                "Candidate removal windows (remove_segments must overlap these windows within ±{extend_window:.2f}s):\n"
+                "{candidate_text}\n\n"
+            ).format(extend_window=extend_window, candidate_text=candidate_text)
+        else:
+            window_guidance = (
+                "- Choose removal windows freely across the timeline, but always land on actual pauses, breaths, or silence—never mid-word or mid-sentence.\n"
+                "- If you are unsure about a stretch, rewrite it confidently in the clean script instead of trimming it away.\n"
+            )
+            candidate_section = ""
+
         if was_truncated:
             transcript_notice = f"Transcript (first {limit} chars shown):"
         else:
@@ -209,23 +227,26 @@ class OpenAILLMClient(LLMClient):
             "5. Flag factual slips or verbal mistakes in 'notes' if you cannot safely fix them, and prefer rewriting over silence wherever possible.\n"
             "6. Produce concise reasons for any removal, reference the removal category (filler, redundancy, false-start, mistake), and include a confidence score between 0.0 and 1.0 only when you are genuinely certain.\n"
             "{single_word_rule}\n"
-            "- Every removal MUST overlap at least one candidate window listed below. You may extend a window by at most {extend_window:.2f}s on either side to land on natural pauses.\n"
-            "- If none of the candidate windows cover a needed fix, describe the issue in 'notes' but do not invent a new interval.\n"
+            "{window_guidance}"
             "- Do not recommend any single removal longer than {max_duration:.2f}s; break longer issues into multiple spans or rewrite them instead.\n\n"
             "Return ONLY strict JSON with keys: 'clean_script' (string), 'remove_segments' (array of objects with start/end/reason/confidence), optional 'notes'.\n"
             "Do not include conversational text outside JSON.\n\n"
-            "Candidate removal windows (remove_segments must overlap these windows within ±{extend_window:.2f}s):\n{candidate_text}\n\n"
             "{transcript_notice}\n{transcript_text}"
         ).format(
             duration=duration,
             keep_ratio=keep_ratio,
             single_word_rule=single_word_rule,
-            extend_window=extend_window,
+            window_guidance=window_guidance,
             max_duration=max_duration,
             transcript_notice=transcript_notice,
             transcript_text=transcript_text,
-            candidate_text=candidate_text,
         )
+
+        if candidate_section:
+            user_prompt = user_prompt.replace(
+                f"{transcript_notice}\n{transcript_text}",
+                f"{candidate_section}{transcript_notice}\n{transcript_text}",
+            )
 
         raw = self._chat(user_prompt, system_prompt)
         payload = _parse_json_payload(raw)

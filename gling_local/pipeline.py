@@ -144,6 +144,18 @@ class PipelineOrchestrator:
                 len(forced_filler_cuts),
                 sum(c.duration for c in forced_filler_cuts),
             )
+        llm_transcript = transcript
+        if forced_filler_cuts:
+            llm_transcript = edit_logic.remove_spans_from_transcript(transcript, forced_filler_cuts)
+        llm_candidate_cuts: List[CutSpan] = [
+            cut for cut in heuristic_cuts if cut not in forced_filler_cuts
+        ]
+        if llm_candidate_cuts:
+            run_logger.debug(
+                "Reference heuristic cuts (non-forced)=%d total=%.2fs",
+                len(llm_candidate_cuts),
+                sum(c.duration for c in llm_candidate_cuts),
+            )
         run_logger.info(
             "Heuristic cuts merged=%d total_removed=%.2fs",
             len(heuristic_cuts),
@@ -158,13 +170,13 @@ class PipelineOrchestrator:
 
         if self.config.llm_cut_refine and self.config.llm_provider != "none":
             try:
-                decision = self.llm.refine_cuts(transcript, heuristic_cuts, self.config)
+                decision = self.llm.refine_cuts(llm_transcript, [], self.config)
                 if decision.raw_prompt:
                     log_blob(run_logger, "LLM cut prompt", decision.raw_prompt, self.config.log_max_chars)
                 if decision.raw_response:
                     log_blob(run_logger, "LLM cut response", decision.raw_response, self.config.log_max_chars)
                 llm_cuts = decision.cuts or []
-                combined_cuts = llm_cuts + forced_filler_cuts
+                combined_cuts = llm_cuts + heuristic_cuts
                 final_cuts = edit_logic.merge_cuts(combined_cuts)
                 used_llm = bool(decision.cuts)
                 if decision.clean_script:

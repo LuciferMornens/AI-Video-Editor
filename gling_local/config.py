@@ -1,0 +1,105 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import List, Literal, Optional
+
+from dotenv import load_dotenv
+from pydantic import BaseModel, Field
+
+
+class PipelineConfig(BaseModel):
+    """Configuration knobs for the local pipeline."""
+
+    working_dir: Path = Field(default=Path("runs"))
+    transcription_provider: Literal[
+        "faster_whisper", "openai_whisper", "external"
+    ] = "faster_whisper"
+    whisper_model_size: str = "medium"
+    openai_api_key: Optional[str] = None
+    filler_words: List[str] = Field(
+        default_factory=lambda: [
+            "um",
+            "uh",
+            "you know",
+            "like",
+            "i mean",
+            "so",
+            "actually",
+            "basically",
+            "right",
+            "kind of",
+            "sort of",
+        ]
+    )
+    filler_padding_sec: float = 0.15
+    min_pause_duration_sec: float = 0.35
+    max_pause_merge_gap_sec: float = 0.1
+    remove_silence: bool = True
+    llm_provider: Literal["openai", "anthropic", "ollama", "none"] = "none"
+    llm_model: str | None = "gpt-4o"
+    llm_cut_refine: bool = True
+    llm_cut_max_ratio: float = 0.35
+    llm_cut_min_duration: float = 1.5
+    llm_cut_allow_single_words: bool = False
+    llm_cut_max_duration: float = 15.0
+    llm_cut_extend_sec: float = 1.0
+    llm_transcript_max_chars: int = 12000
+    broll_provider: Literal["pexels", "storyblocks", "none"] = "none"
+    pexels_api_key: Optional[str] = None
+    log_level: str = "INFO"
+    log_to_stdout: bool = False
+    log_max_chars: int = 4000
+    log_store_llm: bool = True
+
+    class Config:
+        arbitrary_types_allowed = True
+
+    @classmethod
+    def from_env(cls) -> "PipelineConfig":
+        from os import getenv
+
+        load_dotenv()
+
+        kwargs: dict[str, object] = {}
+        if env_val := getenv("GLING_WORKING_DIR"):
+            kwargs["working_dir"] = Path(env_val)
+        if env_val := getenv("GLING_TRANSCRIPTION_PROVIDER"):
+            kwargs["transcription_provider"] = env_val
+        if env_val := getenv("GLING_WHISPER_MODEL"):
+            kwargs["whisper_model_size"] = env_val
+        if env_val := getenv("OPENAI_API_KEY"):
+            kwargs["openai_api_key"] = env_val
+        if env_val := getenv("GLING_LLM_PROVIDER"):
+            kwargs["llm_provider"] = env_val
+        if env_val := getenv("GLING_LLM_MODEL"):
+            kwargs["llm_model"] = env_val
+        if env_val := getenv("GLING_LLM_CUT_REFINE"):
+            kwargs["llm_cut_refine"] = env_val.lower() in {"1", "true", "yes", "on"}
+        if env_val := getenv("GLING_LLM_CUT_MAX_RATIO"):
+            kwargs["llm_cut_max_ratio"] = float(env_val)
+        if env_val := getenv("GLING_LLM_CUT_MIN_DURATION"):
+            kwargs["llm_cut_min_duration"] = float(env_val)
+        if env_val := getenv("GLING_LLM_CUT_ALLOW_SINGLE_WORDS"):
+            kwargs["llm_cut_allow_single_words"] = env_val.lower() in {"1", "true", "yes", "on"}
+        if env_val := getenv("GLING_LLM_CUT_MAX_DURATION"):
+            kwargs["llm_cut_max_duration"] = float(env_val)
+        if env_val := getenv("GLING_LLM_CUT_EXTEND_SEC"):
+            kwargs["llm_cut_extend_sec"] = float(env_val)
+        if env_val := getenv("GLING_LLM_TRANSCRIPT_MAX_CHARS"):
+            kwargs["llm_transcript_max_chars"] = int(env_val)
+        if env_val := getenv("GLING_BROLL_PROVIDER"):
+            kwargs["broll_provider"] = env_val
+        if env_val := getenv("PEXELS_API_KEY"):
+            kwargs["pexels_api_key"] = env_val
+        if env_val := getenv("GLING_LOG_LEVEL"):
+            kwargs["log_level"] = env_val.upper()
+        if env_val := getenv("GLING_LOG_TO_STDOUT"):
+            kwargs["log_to_stdout"] = env_val.lower() in {"1", "true", "yes", "on"}
+        if env_val := getenv("GLING_LOG_MAX_CHARS"):
+            kwargs["log_max_chars"] = int(env_val)
+        if env_val := getenv("GLING_LOG_STORE_LLM"):
+            kwargs["log_store_llm"] = env_val.lower() in {"1", "true", "yes", "on"}
+        return cls(**kwargs)
+
+
+__all__ = ["PipelineConfig"]

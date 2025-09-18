@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+from typing import Iterable, List
+
+from .config import PipelineConfig
+from .types import CutSpan, TranscriptBundle, TranscriptWord
+
+
+def _normalize(word: str) -> str:
+    return word.strip().lower()
+
+
+def detect_filler_cuts(transcript: TranscriptBundle, config: PipelineConfig) -> List[CutSpan]:
+    fillers = {_normalize(word) for word in config.filler_words}
+    padding = config.filler_padding_sec
+    cuts: List[CutSpan] = []
+    for segment in transcript.segments:
+        for word in segment.words:
+            normalized = _normalize(word.text)
+            if normalized in fillers:
+                start = max(0.0, word.start - padding)
+                end = min(transcript.duration, word.end + padding)
+                cuts.append(CutSpan(start=start, end=end, reason=f"filler:{normalized}"))
+    return cuts
+
+
+def detect_pause_cuts(transcript: TranscriptBundle, config: PipelineConfig) -> List[CutSpan]:
+    if not config.remove_silence:
+        return []
+
+    threshold = config.min_pause_duration_sec
+    merge_gap = config.max_pause_merge_gap_sec
+    words: List[TranscriptWord] = list(transcript.iter_words())
+
+    cuts: List[CutSpan] = []
+    previous_end = 0.0
+
+    for word in words:
+        gap_start = max(0.0, previous_end)
+        gap_end = max(0.0, word.start)
+        gap_duration = gap_end - gap_start
+        if gap_duration >= threshold:
+            cuts.append(CutSpan(start=gap_start, end=gap_end, reason="silence"))
+        previous_end = max(previous_end, word.end)
+
+    trailing_gap = transcript.duration - previous_end
+    if trailing_gap >= threshold:
+        cuts.append(
+            CutSpan(
+                start=max(0.0, previous_end),
+                end=transcript.duration,
+                reason="silence",
+            )
+        )
+
+    if not cuts:
+        return cuts
+
+    merged: List[CutSpan] = [CutSpan(cuts[0].start, cuts[0].end, cuts[0].reason, cuts[0].confidence)]
+    for cut in cuts[1:]:
+        current = merged[-1]
+        if cut.start - current.end <= merge_gap:
+            current.end = max(current.end, cut.end)
+        else:
+            merged.append(CutSpan(cut.start, cut.end, cut.reason, cut.confidence))
+
+    return merged
+
+
+def merge_cuts(*cut_groups: Iterable[CutSpan]) -> List[CutSpan]:
+    cuts: List[CutSpan] = []
+    for group in cut_groups:
+        cuts.extend(group)
+    cuts.sort(key=lambda cut: (cut.start, cut.end))
+
+    merged: List[CutSpan] = []
+    for cut in cuts:
+        if not merged:
+            merged.append(CutSpan(cut.start, cut.end, cut.reason, cut.confidence))
+            continue
+        current = merged[-1]
+        if cut.start <= current.end + 1e-3:
+            current.end = max(current.end, cut.end)
+            current.confidence = max(current.confidence, cut.confidence)
+            current.reason = ",".join(sorted(set(current.reason.split(",")) | {cut.reason}))
+        else:
+            merged.append(CutSpan(cut.start, cut.end, cut.reason, cut.confidence))
+    return merged
+
+
+__all__ = ["detect_filler_cuts", "detect_pause_cuts", "merge_cuts"]

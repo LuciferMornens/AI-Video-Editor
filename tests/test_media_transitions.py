@@ -151,6 +151,26 @@ def test_crossfade_base_stream_has_no_fade_in_with_prev_overlap():
     assert fade_out == pytest.approx(0.18, abs=1e-6)
 
 
+def test_detect_silence_boundaries_flags_trailing_start(monkeypatch: pytest.MonkeyPatch):
+    calls: List[str] = []
+
+    def fake_run(cmd, capture_output=True, text=True, check=False):
+        if not calls:
+            calls.append("start")
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="silence_start: 0.00")
+        calls.append("end")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="silence_start: 0.00")
+
+    monkeypatch.setattr(transitions.subprocess, "run", fake_run)
+
+    segment = _make_segment(0, 0.0, 1.0)
+    has_start, has_end = transitions.detect_silence_boundaries("ffmpeg", Path("video.mp4"), segment)
+
+    assert has_start is True
+    assert has_end is True
+    assert calls == ["start", "end"]
+
+
 def test_crossfade_overlay_branch_avoids_double_fade(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     captured_cmds: List[List[str]] = []
 

@@ -203,6 +203,10 @@ def detect_silence_boundaries(
         )
         if "silence_end" in result_end.stderr:
             has_silence_end = True
+        elif "silence_start" in result_end.stderr:
+            # silencedetect omits silence_end when the clip terminates in silence;
+            # seeing silence_start in the tail window is still evidence of trailing silence.
+            has_silence_end = True
     except Exception as exc:  # pragma: no cover - defensive logging only
         LOGGER.debug("Silence detection failed for segment %s: %s", segment.idx, exc)
 

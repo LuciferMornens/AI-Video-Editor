@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
 from dataclasses import asdict
 from pathlib import Path
@@ -16,6 +17,25 @@ from .transcription import build_transcriber
 from .types import CutSpan, PipelineArtifacts, TranscriptBundle
 
 LOGGER = logging.getLogger(__name__)
+
+
+_RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{4,40}$")
+
+
+def _normalize_run_id(value: Optional[str]) -> str:
+    """Return a filesystem-safe run identifier."""
+
+    if value is None:
+        return uuid.uuid4().hex[:10]
+
+    candidate = value.strip()
+    if not candidate:
+        raise ValueError("run_id cannot be empty or whitespace")
+    if not _RUN_ID_PATTERN.match(candidate):
+        raise ValueError(
+            "run_id must contain 4-40 characters limited to letters, numbers, underscores, or hyphens"
+        )
+    return candidate
 
 
 def transcript_to_json(transcript: TranscriptBundle) -> Dict[str, object]:
@@ -57,9 +77,12 @@ class PipelineOrchestrator:
         render: bool = True,
         generate_titles: bool = True,
         suggest_broll: bool = True,
+        run_id: Optional[str] = None,
     ) -> PipelineArtifacts:
-        run_id = uuid.uuid4().hex[:10]
-        base_dir = self.config.working_dir / run_id
+        effective_run_id = _normalize_run_id(run_id)
+        base_dir = self.config.working_dir / effective_run_id
+        if run_id is not None and base_dir.exists() and any(base_dir.iterdir()):
+            raise FileExistsError(f"Run directory already exists: {base_dir}")
         paths = {
             "input": base_dir / "input",
             "audio": base_dir / "audio",
@@ -70,7 +93,7 @@ class PipelineOrchestrator:
             path.mkdir(parents=True, exist_ok=True)
 
         run_logger = configure_run_logger(
-            run_id,
+            effective_run_id,
             paths["artifacts"] / "pipeline.log",
             self.config.log_level,
             self.config.log_to_stdout,
@@ -242,7 +265,7 @@ class PipelineOrchestrator:
             run_logger.info("Rendered video → %s", rendered_path)
 
         metadata: Dict[str, object] = {
-            "run_id": run_id,
+            "run_id": effective_run_id,
             "config": self.config.model_dump(mode="json"),
             "keep_segments": keep_segments,
             "cuts": {
@@ -289,7 +312,7 @@ class PipelineOrchestrator:
         run_logger.info("Pipeline complete. Metadata → %s", metadata_path)
 
         return PipelineArtifacts(
-            run_id=run_id,
+            run_id=effective_run_id,
             work_dir=base_dir,
             audio_path=audio_path,
             transcript_path=transcript_path,

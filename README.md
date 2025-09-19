@@ -65,16 +65,48 @@ Outputs include transcript JSON, cut list, rendered video, and metadata under `r
 AI rewrite + cut reasoning land in `artifacts/clean_script.txt`, `artifacts/llm_refine.json`, and the run log.
 
 ### Run via API
+Start the server:
 ```bash
 uvicorn api.main:app --reload
 ```
-POST to `/process` with a JSON payload:
-```json
-{
-  "video_path": "/absolute/path/to/video.mp4",
-  "language": "en"
-}
-```
+
+The REST surface is versioned under `/api/v1`:
+
+- **Submit a run**
+  ```bash
+  curl -X POST http://localhost:8000/api/v1/runs \
+       -H "Content-Type: application/json" \
+       -d '{
+            "video_path": "/abs/path/video.mp4",
+            "language": "en",
+            "render": true,
+            "generate_titles": true,
+            "suggest_broll": false
+          }'
+  ```
+  Response (`202 Accepted`) returns the run identifier, initial status, and hyperlinks.
+
+- **List runs**
+  ```bash
+  curl 'http://localhost:8000/api/v1/runs?page=1&page_size=20'
+  ```
+
+- **Inspect a run**
+  ```bash
+  curl http://localhost:8000/api/v1/runs/<run_id>
+  ```
+
+- **Download artifacts**
+  ```bash
+  curl -L http://localhost:8000/api/v1/runs/<run_id>/artifacts/cuts -o cuts.json
+  curl -L http://localhost:8000/api/v1/runs/<run_id>/transcript -o transcript.json
+  ```
+  Supported artifact names: `transcript`, `cuts`, `metadata`, `render`, `log`, `clean_script`, `llm_refine`.
+
+- **Health check**
+  ```bash
+  curl http://localhost:8000/api/v1/health
+  ```
 
 ## Project Layout
 - `docs/architecture.md` – system design and extension points.

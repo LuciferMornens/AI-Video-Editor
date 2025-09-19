@@ -51,7 +51,7 @@ class LLMClient:
     def refine_cuts(
         self,
         transcript: TranscriptBundle,
-        existing_cuts: List[CutSpan],
+        candidate_cuts: List[CutSpan],
         config: PipelineConfig,
     ) -> LLMCutDecision:
         raise NotImplementedError
@@ -76,10 +76,10 @@ class NullLLMClient(LLMClient):
     def refine_cuts(
         self,
         transcript: TranscriptBundle,
-        existing_cuts: List[CutSpan],
+        candidate_cuts: List[CutSpan],
         config: PipelineConfig,
     ) -> LLMCutDecision:
-        return LLMCutDecision(cuts=existing_cuts, clean_script=None)
+        return LLMCutDecision(cuts=[], clean_script=None)
 
 
 class OpenAILLMClient(LLMClient):
@@ -136,7 +136,7 @@ class OpenAILLMClient(LLMClient):
     def refine_cuts(
         self,
         transcript: TranscriptBundle,
-        existing_cuts: List[CutSpan],
+        candidate_cuts: List[CutSpan],
         config: PipelineConfig,
     ) -> LLMCutDecision:
         transcript_lines: List[str] = []
@@ -159,15 +159,16 @@ class OpenAILLMClient(LLMClient):
 
         candidate_lines: List[str] = []
         candidate_text = ""
-        if existing_cuts:
-            for idx, cut in enumerate(existing_cuts, start=1):
+        if candidate_cuts:
+            for idx, cut in enumerate(candidate_cuts, start=1):
                 candidate_lines.append(
                     f"{idx}. {{\"start\": {cut.start:.2f}, \"end\": {cut.end:.2f}, \"reason\": \"{cut.reason}\"}}"
                 )
             candidate_text = "\n".join(candidate_lines)
 
         system_prompt = (
-            "You are a senior video editor and script doctor. "
+            "You are a senior video editor and script doctor responsible for the final timeline of a produced video. "
+            "Treat this transcript as the voice track that must stay aligned with the footage and overall story arc. "
             "Polish transcripts for professional delivery, removing filler noise, redundant takes, "
             "and obvious mistakes while preserving natural pacing and breathing. "
             "You always confirm the speaker finishes a thought before trimming, and you prefer "
@@ -177,9 +178,12 @@ class OpenAILLMClient(LLMClient):
             "You may restructure sentences or merge ideas to restore a fluent, authoritative delivery while preserving the speaker's intent. "
             "Whenever two adjacent sentences or short stretches repeat the same insight, collapse them into a single polished delivery or keep only the stronger version. "
             "If you are unsure whether a stretch is essential, keep it and rewrite—never delete unique insights, instructions, or key narrative beats. "
+            "Aim for purposeful, high-level edits: rewrite to elevate clarity, and only cut when that improves the viewing experience without hollowing out the narrative. "
             "All cut boundaries must land on audible pauses, sentence breaks, or silence—never "
             "in the middle of words or while an idea is still unfolding."
         )
+        if config.llm_additional_prompt:
+            system_prompt = f"{system_prompt} {config.llm_additional_prompt.strip()}"
         duration = transcript.duration
         keep_ratio = (1 - config.llm_cut_max_ratio) * 100
         min_duration = config.llm_cut_min_duration
@@ -191,7 +195,7 @@ class OpenAILLMClient(LLMClient):
             else "Avoid proposing cuts shorter than {min_duration:.2f}s; rewrite them inside the clean script instead."
         ).format(min_duration=min_duration)
 
-        if existing_cuts:
+        if candidate_cuts:
             window_guidance = (
                 "- Every removal MUST overlap at least one candidate window listed below. You may extend a window by at most {extend_window:.2f}s on either side to land on natural pauses.\n"
                 "- If none of the candidate windows cover a needed fix, describe the issue in 'notes' but do not invent a new interval.\n"
@@ -223,6 +227,8 @@ class OpenAILLMClient(LLMClient):
             "   - Replace hesitant or unsure language (\"I guess\", \"maybe\", self-corrections) with a confident, accurate rewrite inside the clean script unless the content should be removed entirely.\n"
             "   - Remove only when the segment is filler/hesitation, an abandoned false start, a factual mistake you cannot safely correct, or a truly redundant retake.\n"
             "   - Pure filler noises (um/uh/ah) are already stripped heuristically; only recommend removal if they sit inside a larger problem span.\n"
+            "   - If your removal list would push total deletions past the allowed ratio, rework the prose instead of cutting further.\n"
+            "   - When a moment benefits from context or connective tissue, rewrite it rather than erasing it.\n"
             "3. Preserve necessary breathing room and natural pacing; extend or shrink recommendations to land on natural pauses so you never cut mid-word or mid-sentence.\n"
             "4. When the speaker fully repeats an explanation, drop the weaker repetition and smooth the transition in the clean script so the story still flows.\n"
             "5. Flag factual slips or verbal mistakes in 'notes' if you cannot safely fix them, and prefer rewriting over silence wherever possible.\n"
@@ -255,7 +261,7 @@ class OpenAILLMClient(LLMClient):
         if not payload:
             LOGGER.warning("LLM returned no valid JSON for cut refinement; keeping heuristics")
             return LLMCutDecision(
-                cuts=existing_cuts,
+                cuts=[],
                 clean_script=None,
                 raw_prompt=user_prompt,
                 raw_response=raw,
@@ -288,10 +294,10 @@ class OpenAILLMClient(LLMClient):
 
         allowed_windows = [
             (
-                max(0.0, cut.start - config.llm_cut_extend_sec),
-                min(transcript.duration, cut.end + config.llm_cut_extend_sec),
+                max(0.0, cut.start - config.llm_cut_extend_sec - config.llm_window_slack_sec),
+                min(transcript.duration, cut.end + config.llm_cut_extend_sec + config.llm_window_slack_sec),
             )
-            for cut in existing_cuts
+            for cut in candidate_cuts
         ]
 
         refined: List[CutSpan] = []
@@ -303,10 +309,18 @@ class OpenAILLMClient(LLMClient):
                 if overlap_end - overlap_start > 0:
                     overlaps.append((overlap_start, overlap_end))
             if not overlaps:
-                LOGGER.debug(
-                    "Discarding cut outside candidate windows: %.2f-%.2f", cut.start, cut.end
-                )
-                continue
+                allow_free = config.llm_allow_unbounded_cuts or not allowed_windows
+                if not allow_free:
+                    LOGGER.debug(
+                        "Discarding cut outside candidate windows: %.2f-%.2f",
+                        cut.start,
+                        cut.end,
+                    )
+                    continue
+                overlaps = [(
+                    max(0.0, cut.start - config.llm_window_slack_sec),
+                    min(transcript.duration, cut.end + config.llm_window_slack_sec),
+                )]
             for overlap_start, overlap_end in overlaps:
                 span_len = overlap_end - overlap_start
                 if span_len <= 0:
@@ -358,7 +372,7 @@ class OpenAILLMClient(LLMClient):
                 running += cut.duration
             refined = trimmed
 
-        final_cuts = refined or existing_cuts
+        final_cuts = refined if refined else []
         return LLMCutDecision(
             cuts=final_cuts,
             clean_script=clean_script,

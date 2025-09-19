@@ -254,6 +254,49 @@ def render_video_with_cuts(
     return output_path
 
 
+def measure_audio_loudness(video_path: Path) -> Dict[str, float]:
+    cmd = [
+        FFMPEG_BIN,
+        "-i",
+        str(video_path),
+        "-vn",
+        "-af",
+        "ebur128=peak=true",
+        "-f",
+        "null",
+        "-",
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    integrated = None
+    lra = None
+    true_peak = None
+    for line in result.stderr.splitlines():
+        if "Integrated loudness" in line and "LUFS" in line:
+            try:
+                value = line.split("Integrated loudness:")[-1].split("LUFS")[0].strip()
+                integrated = float(value)
+            except (IndexError, ValueError):
+                continue
+        if "Loudness range" in line and "LU" in line:
+            try:
+                value = line.split("Loudness range:")[-1].split("LU")[0].strip()
+                lra = float(value)
+            except (IndexError, ValueError):
+                continue
+        if "True peak" in line and "dBFS" in line:
+            try:
+                value = line.split("True peak:")[-1].split("dBFS")[0].strip()
+                true_peak = float(value)
+            except (IndexError, ValueError):
+                continue
+    return {
+        "integrated_lufs": integrated if integrated is not None else float("nan"),
+        "lra": lra if lra is not None else float("nan"),
+        "true_peak_dbfs": true_peak if true_peak is not None else float("nan"),
+        "ffmpeg_exit_code": result.returncode,
+    }
+
+
 def export_cut_list(cuts: Iterable[CutSpan], target_path: Path) -> Path:
     target_path.parent.mkdir(parents=True, exist_ok=True)
     data = [asdict(cut) for cut in cuts]
@@ -267,5 +310,6 @@ __all__ = [
     "compute_keep_segments",
     "render_video_with_cuts",
     "export_cut_list",
+    "measure_audio_loudness",
     "TransitionConfig",
 ]

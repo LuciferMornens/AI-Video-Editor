@@ -22,6 +22,11 @@ def _normalize(word: str) -> str:
     return base
 
 
+def _tokenize(text: str) -> List[str]:
+    tokens = re.split(r"[^A-Za-z0-9']+", text.lower())
+    return [token for token in tokens if token]
+
+
 def detect_filler_cuts(transcript: TranscriptBundle, config: PipelineConfig) -> List[CutSpan]:
     fillers = {_normalize(word) for word in config.filler_words}
     padding = config.filler_padding_sec
@@ -100,6 +105,74 @@ def merge_cuts(*cut_groups: Iterable[CutSpan]) -> List[CutSpan]:
     return merged
 
 
+def detect_redundant_take_candidates(
+    transcript: TranscriptBundle, config: PipelineConfig
+) -> List[CutSpan]:
+    similarity_threshold = max(0.0, min(1.0, config.semantic_redundancy_similarity))
+    candidates: List[CutSpan] = []
+    previous_segments: List[TranscriptSegment] = []
+
+    for segment in transcript.segments:
+        text = segment.text.strip()
+        if not text:
+            continue
+        tokens = _tokenize(text)
+        if not tokens:
+            continue
+        unique_tokens = set(tokens)
+        best_similarity = 0.0
+        for recent in reversed(previous_segments[-3:]):
+            recent_tokens = _tokenize(recent.text)
+            if not recent_tokens:
+                continue
+            recent_unique = set(recent_tokens)
+            intersection = len(unique_tokens & recent_unique)
+            if not intersection:
+                continue
+            similarity = intersection / max(len(unique_tokens), len(recent_unique))
+            if similarity > best_similarity:
+                best_similarity = similarity
+        if best_similarity >= similarity_threshold:
+            candidates.append(
+                CutSpan(
+                    start=segment.start,
+                    end=segment.end,
+                    reason="redundant_take",
+                    confidence=best_similarity,
+                )
+            )
+        previous_segments.append(segment)
+    return candidates
+
+
+def detect_rambling_candidates(
+    transcript: TranscriptBundle, config: PipelineConfig
+) -> List[CutSpan]:
+    min_duration = max(0.0, config.rambling_min_duration)
+    unique_ratio = max(0.0, min(1.0, config.rambling_unique_token_ratio))
+    candidates: List[CutSpan] = []
+
+    for segment in transcript.segments:
+        duration = max(0.0, segment.end - segment.start)
+        if duration < min_duration:
+            continue
+        tokens = _tokenize(segment.text)
+        if len(tokens) < 6:
+            continue
+        unique_tokens = set(tokens)
+        ratio = len(unique_tokens) / len(tokens)
+        if ratio <= unique_ratio:
+            candidates.append(
+                CutSpan(
+                    start=segment.start,
+                    end=segment.end,
+                    reason="rambling_low_density",
+                    confidence=1.0 - ratio,
+                )
+            )
+    return candidates
+
+
 def remove_spans_from_transcript(
     transcript: TranscriptBundle, spans: Iterable[CutSpan]
 ) -> TranscriptBundle:
@@ -153,5 +226,7 @@ __all__ = [
     "detect_filler_cuts",
     "detect_pause_cuts",
     "merge_cuts",
+    "detect_redundant_take_candidates",
+    "detect_rambling_candidates",
     "remove_spans_from_transcript",
 ]

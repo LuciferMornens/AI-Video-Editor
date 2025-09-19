@@ -33,15 +33,7 @@ class PipelineConfig(BaseModel):
             "uhm",
             "eh",
             "er",
-            "you know",
-            "like",
-            "i mean",
             "so",
-            "actually",
-            "basically",
-            "right",
-            "kind of",
-            "sort of",
             "ah",
             "aah",
             "aaah",
@@ -67,6 +59,15 @@ class PipelineConfig(BaseModel):
     llm_cut_allow_single_words: bool = False
     llm_cut_max_duration: float = 15.0
     llm_cut_extend_sec: float = 1.0
+    llm_allow_unbounded_cuts: bool = False
+    llm_window_slack_sec: float = 0.15
+    semantic_redundancy_similarity: float = 0.82
+    rambling_min_duration: float = 12.0
+    rambling_unique_token_ratio: float = 0.35
+    loudness_target_lufs: float = -16.0
+    loudness_max_deviation: float = 2.0
+    loudness_max_lra: float = 12.0
+    llm_additional_prompt: Optional[str] = None
     llm_transcript_max_chars: int | None = None
     llm_reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = "low"
     llm_verbosity: Literal["low", "medium", "high"] | None = "low"
@@ -133,6 +134,24 @@ class PipelineConfig(BaseModel):
             kwargs["llm_cut_max_duration"] = float(env_val)
         if env_val := getenv("GLING_LLM_CUT_EXTEND_SEC"):
             kwargs["llm_cut_extend_sec"] = float(env_val)
+        if env_val := getenv("GLING_LLM_ALLOW_UNBOUNDED_CUTS"):
+            kwargs["llm_allow_unbounded_cuts"] = env_val.lower() in {"1", "true", "yes", "on"}
+        if env_val := getenv("GLING_LLM_WINDOW_SLACK_SEC"):
+            kwargs["llm_window_slack_sec"] = float(env_val)
+        if env_val := getenv("GLING_SEMANTIC_REDUNDANCY_SIMILARITY"):
+            kwargs["semantic_redundancy_similarity"] = float(env_val)
+        if env_val := getenv("GLING_RAMBLING_MIN_DURATION"):
+            kwargs["rambling_min_duration"] = float(env_val)
+        if env_val := getenv("GLING_RAMBLING_UNIQUE_TOKEN_RATIO"):
+            kwargs["rambling_unique_token_ratio"] = float(env_val)
+        if env_val := getenv("GLING_LOUDNESS_TARGET_LUFS"):
+            kwargs["loudness_target_lufs"] = float(env_val)
+        if env_val := getenv("GLING_LOUDNESS_MAX_DEVIATION"):
+            kwargs["loudness_max_deviation"] = float(env_val)
+        if env_val := getenv("GLING_LOUDNESS_MAX_LRA"):
+            kwargs["loudness_max_lra"] = float(env_val)
+        if env_val := getenv("GLING_LLM_ADDITIONAL_PROMPT"):
+            kwargs["llm_additional_prompt"] = env_val
         if env_val := getenv("GLING_LLM_TRANSCRIPT_MAX_CHARS"):
             parsed = int(env_val)
             kwargs["llm_transcript_max_chars"] = parsed if parsed > 0 else None

@@ -6,7 +6,7 @@ import re
 import uuid
 from dataclasses import asdict
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from . import edit_logic, media
 from .broll import BrollSuggester
@@ -36,6 +36,96 @@ def _normalize_run_id(value: Optional[str]) -> str:
             "run_id must contain 4-40 characters limited to letters, numbers, underscores, or hyphens"
         )
     return candidate
+
+
+def _cut_overlap(left: CutSpan, right: CutSpan) -> float:
+    return max(0.0, min(left.end, right.end) - max(left.start, right.start))
+
+
+def _merge_reasons(*reasons: str) -> str:
+    tokens: set[str] = set()
+    for reason in reasons:
+        if not reason:
+            continue
+        tokens.update(token.strip() for token in reason.split(",") if token.strip())
+    return ",".join(sorted(tokens)) if tokens else ""
+
+
+def _dedupe_llm_cuts(cuts: List[CutSpan]) -> List[CutSpan]:
+    if not cuts:
+        return []
+
+    deduped: List[CutSpan] = []
+    for cut in sorted(cuts, key=lambda c: (c.start, c.end)):
+        merged = False
+        for idx, existing in enumerate(deduped):
+            overlap = _cut_overlap(existing, cut)
+            min_duration = min(existing.duration, cut.duration)
+            if min_duration <= 0:
+                continue
+            coverage = overlap / min_duration
+            if coverage >= 0.9 and abs(existing.start - cut.start) <= 0.05:
+                deduped[idx] = CutSpan(
+                    start=min(existing.start, cut.start),
+                    end=max(existing.end, cut.end),
+                    reason=_merge_reasons(existing.reason, cut.reason),
+                    confidence=max(existing.confidence, cut.confidence),
+                )
+                merged = True
+                break
+        if not merged:
+            deduped.append(
+                CutSpan(
+                    start=cut.start,
+                    end=cut.end,
+                    reason=cut.reason,
+                    confidence=cut.confidence,
+                )
+            )
+    return deduped
+
+
+def _filter_llm_silence_duplicates(
+    cuts: List[CutSpan],
+    heuristics: List[CutSpan],
+    coverage_threshold: float = 0.85,
+    max_extension: float = 0.3,
+) -> List[CutSpan]:
+    if not cuts:
+        return []
+    filtered: List[CutSpan] = []
+    for cut in cuts:
+        cut_duration = cut.duration
+        if cut_duration <= 0:
+            continue
+        is_silence = any(token.strip() == "silence" for token in cut.reason.split(","))
+        if is_silence and heuristics:
+            best_overlap = max((_cut_overlap(cut, h) for h in heuristics), default=0.0)
+            coverage = best_overlap / cut_duration
+            extension = cut_duration - best_overlap
+            if coverage >= coverage_threshold and extension <= max_extension:
+                continue
+        filtered.append(cut)
+    return filtered
+
+
+def _llm_overlap_metrics(
+    llm_cuts: List[CutSpan],
+    heuristic_cuts: List[CutSpan],
+) -> Tuple[float, float]:
+    overlap_total = 0.0
+    unique_total = 0.0
+    for cut in llm_cuts:
+        duration = cut.duration
+        if duration <= 0:
+            continue
+        overlap = 0.0
+        for heuristic_cut in heuristic_cuts:
+            overlap += _cut_overlap(cut, heuristic_cut)
+        overlap = min(overlap, duration)
+        overlap_total += overlap
+        unique_total += max(0.0, duration - overlap)
+    return overlap_total, unique_total
 
 
 def transcript_to_json(transcript: TranscriptBundle) -> Dict[str, object]:
@@ -173,9 +263,21 @@ class PipelineOrchestrator:
         llm_candidate_cuts: List[CutSpan] = [
             cut for cut in heuristic_cuts if cut not in forced_filler_cuts
         ]
+        semantic_candidates = edit_logic.merge_cuts(
+            edit_logic.detect_redundant_take_candidates(llm_transcript, self.config),
+            edit_logic.detect_rambling_candidates(llm_transcript, self.config),
+        )
+        if semantic_candidates:
+            run_logger.debug(
+                "Semantic candidate windows=%d total=%.2fs",
+                len(semantic_candidates),
+                sum(c.duration for c in semantic_candidates),
+            )
+            llm_candidate_cuts.extend(semantic_candidates)
+
         if llm_candidate_cuts:
             run_logger.debug(
-                "Reference heuristic cuts (non-forced)=%d total=%.2fs",
+                "Reference candidate cuts=%d total=%.2fs",
                 len(llm_candidate_cuts),
                 sum(c.duration for c in llm_candidate_cuts),
             )
@@ -185,23 +287,40 @@ class PipelineOrchestrator:
             sum(cut.duration for cut in heuristic_cuts),
         )
 
+        heuristic_cuts_path = media.export_cut_list(
+            heuristic_cuts, paths["artifacts"] / "heuristic_cuts.json"
+        )
+        run_logger.debug("Stored heuristic cuts at %s", heuristic_cuts_path)
+
         final_cuts = heuristic_cuts
         used_llm = False
         llm_dump_file: Optional[Path] = None
         clean_script_path: Optional[Path] = None
         decision_clean_script: Optional[str] = None
+        llm_cut_path: Optional[Path] = None
+        llm_cuts: List[CutSpan] = []
+        llm_overlap_sec = 0.0
+        llm_unique_sec = 0.0
 
         if self.config.llm_cut_refine and self.config.llm_provider != "none":
             try:
-                decision = self.llm.refine_cuts(llm_transcript, [], self.config)
+                decision = self.llm.refine_cuts(llm_transcript, llm_candidate_cuts, self.config)
                 if decision.raw_prompt:
                     log_blob(run_logger, "LLM cut prompt", decision.raw_prompt, self.config.log_max_chars)
                 if decision.raw_response:
                     log_blob(run_logger, "LLM cut response", decision.raw_response, self.config.log_max_chars)
                 llm_cuts = decision.cuts or []
+                llm_cuts = _dedupe_llm_cuts(llm_cuts)
+                llm_cuts = _filter_llm_silence_duplicates(llm_cuts, heuristic_cuts)
+                llm_overlap_sec, llm_unique_sec = _llm_overlap_metrics(llm_cuts, heuristic_cuts)
+                if llm_cuts:
+                    llm_cut_path = media.export_cut_list(
+                        llm_cuts, paths["artifacts"] / "llm_cuts.json"
+                    )
+                    run_logger.debug("Stored LLM cuts at %s", llm_cut_path)
                 combined_cuts = llm_cuts + heuristic_cuts
                 final_cuts = edit_logic.merge_cuts(combined_cuts)
-                used_llm = bool(decision.cuts)
+                used_llm = bool(llm_cuts)
                 if decision.clean_script:
                     clean_script_path = paths["artifacts"] / "clean_script.txt"
                     clean_script_path.write_text(decision.clean_script)
@@ -237,6 +356,9 @@ class PipelineOrchestrator:
                 run_logger.exception("LLM cut refinement failed: %s", exc)
                 final_cuts = heuristic_cuts
                 used_llm = False
+                llm_cuts = []
+                llm_overlap_sec = 0.0
+                llm_unique_sec = 0.0
 
         cuts = final_cuts
         cuts_path = paths["artifacts"] / "cuts.json"
@@ -248,6 +370,7 @@ class PipelineOrchestrator:
         keep_segments = media.compute_keep_segments(cuts, transcript.duration)
         run_logger.info("Keep segments=%d", len(keep_segments))
         rendered_path: Optional[Path] = None
+        qa_metrics: Dict[str, object] = {}
         if render:
             run_logger.info("Rendering output video …")
             rendered_path = paths["artifacts"] / f"{video_path.stem}_cut.mp4"
@@ -270,16 +393,66 @@ class PipelineOrchestrator:
             )
             run_logger.info("Rendered video → %s", rendered_path)
 
+            loudness_metrics = media.measure_audio_loudness(rendered_path)
+            integrated = loudness_metrics.get("integrated_lufs", float("nan"))
+            lra = loudness_metrics.get("lra", float("nan"))
+            true_peak = loudness_metrics.get("true_peak_dbfs", float("nan"))
+            target = self.config.loudness_target_lufs
+            max_dev = self.config.loudness_max_deviation
+            max_lra = self.config.loudness_max_lra
+            within_loudness = (
+                integrated == integrated
+                and abs(integrated - target) <= max_dev
+            )
+            within_lra = lra == lra and lra <= max_lra
+            qa_metrics["audio_loudness"] = {
+                "integrated_lufs": integrated,
+                "target_lufs": target,
+                "within_tolerance": within_loudness,
+                "max_deviation": max_dev,
+                "loudness_range": lra,
+                "loudness_range_limit": max_lra,
+                "within_lra": within_lra,
+                "true_peak_dbfs": true_peak,
+            }
+            if not within_loudness or not within_lra:
+                run_logger.warning(
+                    "Render loudness out of bounds (I=%.2f LUFS, LRA=%.2f)",
+                    integrated,
+                    lra,
+                )
+
         metadata: Dict[str, object] = {
             "run_id": effective_run_id,
             "config": self.config.model_dump(mode="json"),
             "keep_segments": keep_segments,
             "cuts": {
-                "heuristic_total_seconds": sum(c.duration for c in heuristic_cuts),
-                "heuristic_count": len(heuristic_cuts),
-                "final_total_seconds": sum(c.duration for c in cuts),
-                "final_count": len(cuts),
-                "llm_refinement": used_llm,
+                "heuristic": {
+                    "total_seconds": sum(c.duration for c in heuristic_cuts),
+                    "count": len(heuristic_cuts),
+                    "path": str(heuristic_cuts_path),
+                },
+                "forced_filler": {
+                    "total_seconds": sum(c.duration for c in forced_filler_cuts),
+                    "count": len(forced_filler_cuts),
+                },
+                "llm": {
+                    "total_seconds": sum(c.duration for c in llm_cuts),
+                    "count": len(llm_cuts),
+                    "path": str(llm_cut_path) if llm_cut_path else None,
+                    "engaged": used_llm,
+                    "overlap_seconds": llm_overlap_sec,
+                    "unique_seconds": llm_unique_sec,
+                },
+                "final": {
+                    "total_seconds": sum(c.duration for c in cuts),
+                    "count": len(cuts),
+                    "path": str(cuts_path),
+                },
+            },
+            "clean_script": {
+                "path": str(clean_script_path) if clean_script_path else None,
+                "excerpt": (decision_clean_script[:500] if decision_clean_script else None),
             },
             "artifacts": {
                 "log_path": str(paths["artifacts"] / "pipeline.log"),
@@ -287,6 +460,13 @@ class PipelineOrchestrator:
                 "clean_script_path": str(clean_script_path) if clean_script_path else None,
             },
         }
+        if qa_metrics:
+            qa_path = paths["artifacts"] / "qa_report.json"
+            qa_path.write_text(json.dumps(qa_metrics, indent=2))
+            run_logger.debug("Stored QA report at %s", qa_path)
+            metadata["quality"] = {"metrics": qa_metrics, "path": str(qa_path)}
+        else:
+            metadata["quality"] = {"metrics": {}, "path": None}
 
         run_logger.info("Generating creative assists …")
         llm_payload: Dict[str, object] = {}

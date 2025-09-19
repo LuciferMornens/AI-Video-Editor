@@ -69,7 +69,7 @@ class PipelineConfig(BaseModel):
     loudness_max_lra: float = 12.0
     llm_additional_prompt: Optional[str] = None
     llm_transcript_max_chars: int | None = None
-    llm_reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = "low"
+    llm_reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = "medium"
     llm_verbosity: Literal["low", "medium", "high"] | None = "low"
     render_video_codec: str = "libx264"
     render_video_crf: int = 14

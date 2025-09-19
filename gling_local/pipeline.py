@@ -128,6 +128,90 @@ def _llm_overlap_metrics(
     return overlap_total, unique_total
 
 
+def _collect_safe_boundaries(
+    transcript: TranscriptBundle,
+    heuristic_cuts: List[CutSpan],
+) -> List[float]:
+    boundaries: set[float] = {0.0, max(0.0, transcript.duration)}
+    for segment in transcript.segments:
+        boundaries.add(max(0.0, min(transcript.duration, segment.start)))
+        boundaries.add(max(0.0, min(transcript.duration, segment.end)))
+        for word in segment.words:
+            boundaries.add(max(0.0, min(transcript.duration, word.start)))
+            boundaries.add(max(0.0, min(transcript.duration, word.end)))
+    for cut in heuristic_cuts:
+        boundaries.add(max(0.0, min(transcript.duration, cut.start)))
+        boundaries.add(max(0.0, min(transcript.duration, cut.end)))
+    sorted_boundaries = sorted(boundaries)
+    return sorted_boundaries
+
+
+def _snap_point(
+    value: float,
+    boundaries: List[float],
+    slack: float,
+    *,
+    prefer_floor: bool,
+) -> Optional[float]:
+    candidates = [b for b in boundaries if abs(b - value) <= slack]
+    if not candidates:
+        return None
+    if prefer_floor:
+        floor_candidates = [b for b in candidates if b <= value]
+        if floor_candidates:
+            return max(floor_candidates)
+        return min(candidates)
+    ceiling_candidates = [b for b in candidates if b >= value]
+    if ceiling_candidates:
+        return min(ceiling_candidates)
+    return max(candidates)
+
+
+def _snap_llm_cuts(
+    cuts: List[CutSpan],
+    transcript: TranscriptBundle,
+    heuristic_cuts: List[CutSpan],
+    slack: float,
+    logger: Optional[logging.Logger] = None,
+) -> List[CutSpan]:
+    if not cuts:
+        return []
+    slack = max(0.0, slack)
+    boundaries = _collect_safe_boundaries(transcript, heuristic_cuts)
+    snapped: List[CutSpan] = []
+    for cut in cuts:
+        start = _snap_point(cut.start, boundaries, slack, prefer_floor=True)
+        end = _snap_point(cut.end, boundaries, slack, prefer_floor=False)
+        if start is None or end is None:
+            if logger:
+                logger.warning(
+                    "Dropping LLM cut %.2f-%.2f: no safe boundary within ±%.2fs",
+                    cut.start,
+                    cut.end,
+                    slack,
+                )
+            continue
+        if end - start <= 0.05:
+            if logger:
+                logger.debug(
+                    "Skipping near-zero cut after snapping: %.2f-%.2f → %.2f-%.2f",
+                    cut.start,
+                    cut.end,
+                    start,
+                    end,
+                )
+            continue
+        snapped.append(
+            CutSpan(
+                start=start,
+                end=end,
+                reason=cut.reason,
+                confidence=cut.confidence,
+            )
+        )
+    return snapped
+
+
 def transcript_to_json(transcript: TranscriptBundle) -> Dict[str, object]:
     return {
         "duration": transcript.duration,
@@ -312,6 +396,13 @@ class PipelineOrchestrator:
                 llm_cuts = decision.cuts or []
                 llm_cuts = _dedupe_llm_cuts(llm_cuts)
                 llm_cuts = _filter_llm_silence_duplicates(llm_cuts, heuristic_cuts)
+                llm_cuts = _snap_llm_cuts(
+                    llm_cuts,
+                    transcript,
+                    heuristic_cuts,
+                    self.config.llm_window_slack_sec,
+                    run_logger,
+                )
                 llm_overlap_sec, llm_unique_sec = _llm_overlap_metrics(llm_cuts, heuristic_cuts)
                 if llm_cuts:
                     llm_cut_path = media.export_cut_list(

@@ -188,7 +188,6 @@ class OpenAILLMClient(LLMClient):
         keep_ratio = (1 - config.llm_cut_max_ratio) * 100
         min_duration = config.llm_cut_min_duration
         max_duration = config.llm_cut_max_duration
-        extend_window = config.llm_cut_extend_sec
         single_word_rule = (
             "Cuts shorter than {min_duration:.2f}s are only allowed for isolated filler tokens."
             if config.llm_cut_allow_single_words
@@ -197,13 +196,13 @@ class OpenAILLMClient(LLMClient):
 
         if candidate_cuts:
             window_guidance = (
-                "- Every removal MUST overlap at least one candidate window listed below. You may extend a window by at most {extend_window:.2f}s on either side to land on natural pauses.\n"
-                "- If none of the candidate windows cover a needed fix, describe the issue in 'notes' but do not invent a new interval.\n"
-            ).format(extend_window=extend_window)
+                "- Prefer aligning removals with the safe anchor windows below; they already land on silence or filler noise.\n"
+                "- You may propose additional removals outside these anchors when they materially improve the story, but keep start and end on natural pauses or breaths.\n"
+            )
             candidate_section = (
-                "Candidate removal windows (remove_segments must overlap these windows within ±{extend_window:.2f}s):\n"
+                "Safe anchor windows (already on quiet / hesitation moments):\n"
                 "{candidate_text}\n\n"
-            ).format(extend_window=extend_window, candidate_text=candidate_text)
+            ).format(candidate_text=candidate_text)
         else:
             window_guidance = (
                 "- Choose removal windows freely across the timeline, but always land on actual pauses, breaths, or silence—never mid-word or mid-sentence.\n"
@@ -235,6 +234,7 @@ class OpenAILLMClient(LLMClient):
             "6. Produce concise reasons for any removal, reference the removal category (filler, redundancy, false-start, mistake), and include a confidence score between 0.0 and 1.0 only when you are genuinely certain.\n"
             "7. Before finalizing the clean script, scan for back-to-back sentences or short paragraphs that repeat the same idea and merge or remove the weaker repetition so each insight appears once.\n"
             "{single_word_rule}\n"
+            "- Any removal you suggest will be snapped to the nearest safe pause within ±{snap_window:.2f}s; if no safe boundary is found we will drop the suggestion.\n"
             "{window_guidance}"
             "- Do not recommend any single removal longer than {max_duration:.2f}s; break longer issues into multiple spans or rewrite them instead.\n\n"
             "Return ONLY strict JSON with keys: 'clean_script' (string), 'remove_segments' (array of objects with start/end/reason/confidence), optional 'notes'.\n"
@@ -244,6 +244,7 @@ class OpenAILLMClient(LLMClient):
             duration=duration,
             keep_ratio=keep_ratio,
             single_word_rule=single_word_rule,
+            snap_window=config.llm_window_slack_sec,
             window_guidance=window_guidance,
             max_duration=max_duration,
             transcript_notice=transcript_notice,

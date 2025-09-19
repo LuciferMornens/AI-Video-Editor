@@ -120,6 +120,50 @@ def merge_cuts(*cut_groups: Iterable[CutSpan]) -> List[CutSpan]:
     return merged
 
 
+def detect_protected_term_mispronunciations(
+    transcript: TranscriptBundle, config: PipelineConfig
+) -> List[CutSpan]:
+    if not getattr(config, "protected_terms", None):
+        return []
+
+    padding = max(0.0, getattr(config, "protected_padding_sec", 0.2))
+    cuts: List[CutSpan] = []
+    seen: set[tuple[float, float]] = set()
+
+    for segment in transcript.segments:
+        for word in segment.words:
+            normalized_word = _normalize(word.text)
+            if not normalized_word:
+                continue
+            for term in config.protected_terms:
+                canonical = _normalize(term.canonical)
+                if not canonical:
+                    continue
+                max_start = term.max_start_sec
+                if max_start is not None and word.start > max_start:
+                    continue
+                if normalized_word == canonical:
+                    continue
+                variant_norms = {_normalize(v) for v in term.variants}
+                if normalized_word and normalized_word in variant_norms:
+                    start = max(0.0, word.start - padding)
+                    end = min(transcript.duration, word.end + padding)
+                    key = (start, end)
+                    if key in seen:
+                        continue
+                    cuts.append(
+                        CutSpan(
+                            start=start,
+                            end=end,
+                            reason=f"branding_mispronunciation:{canonical}",
+                            confidence=0.9,
+                        )
+                    )
+                    seen.add(key)
+                    break
+    return cuts
+
+
 def detect_redundant_take_candidates(
     transcript: TranscriptBundle, config: PipelineConfig
 ) -> List[CutSpan]:

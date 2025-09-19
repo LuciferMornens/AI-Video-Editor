@@ -128,6 +128,45 @@ def _llm_overlap_metrics(
     return overlap_total, unique_total
 
 
+def _llm_metrics_summary(
+    llm_cuts: List[CutSpan],
+    overlap_seconds: float,
+    unique_seconds: float,
+) -> Dict[str, float | int]:
+    if not llm_cuts:
+        return {
+            "count": 0,
+            "total_seconds": 0.0,
+            "average_duration": 0.0,
+            "min_duration": 0.0,
+            "max_duration": 0.0,
+            "average_confidence": 0.0,
+            "overlap_seconds": overlap_seconds,
+            "unique_seconds": unique_seconds,
+            "unique_ratio": 0.0,
+        }
+
+    durations = [cut.duration for cut in llm_cuts]
+    total_seconds = sum(durations)
+    average_duration = total_seconds / len(llm_cuts)
+    min_duration = min(durations)
+    max_duration = max(durations)
+    average_confidence = sum(cut.confidence for cut in llm_cuts) / len(llm_cuts)
+    unique_ratio = unique_seconds / total_seconds if total_seconds > 0 else 0.0
+
+    return {
+        "count": len(llm_cuts),
+        "total_seconds": total_seconds,
+        "average_duration": average_duration,
+        "min_duration": min_duration,
+        "max_duration": max_duration,
+        "average_confidence": average_confidence,
+        "overlap_seconds": overlap_seconds,
+        "unique_seconds": unique_seconds,
+        "unique_ratio": unique_ratio,
+    }
+
+
 def _collect_safe_boundaries(
     transcript: TranscriptBundle,
     heuristic_cuts: List[CutSpan],
@@ -176,21 +215,33 @@ def _snap_llm_cuts(
 ) -> List[CutSpan]:
     if not cuts:
         return []
+    if slack is None or slack < 0:
+        return [
+            CutSpan(start=cut.start, end=cut.end, reason=cut.reason, confidence=cut.confidence)
+            for cut in cuts
+        ]
     slack = max(0.0, slack)
     boundaries = _collect_safe_boundaries(transcript, heuristic_cuts)
     snapped: List[CutSpan] = []
     for cut in cuts:
         start = _snap_point(cut.start, boundaries, slack, prefer_floor=True)
         end = _snap_point(cut.end, boundaries, slack, prefer_floor=False)
-        if start is None or end is None:
+        if start is None:
             if logger:
-                logger.warning(
-                    "Dropping LLM cut %.2f-%.2f: no safe boundary within ±%.2fs",
+                logger.debug(
+                    "Keeping original LLM start %.2f (no boundary within ±%.2fs)",
                     cut.start,
+                    slack,
+                )
+            start = cut.start
+        if end is None:
+            if logger:
+                logger.debug(
+                    "Keeping original LLM end %.2f (no boundary within ±%.2fs)",
                     cut.end,
                     slack,
                 )
-            continue
+            end = cut.end
         if end - start <= 0.05:
             if logger:
                 logger.debug(
@@ -210,6 +261,34 @@ def _snap_llm_cuts(
             )
         )
     return snapped
+
+
+def _coalesce_llm_cuts(cuts: List[CutSpan]) -> List[CutSpan]:
+    if not cuts:
+        return []
+    ordered = sorted(cuts, key=lambda cut: (cut.start, cut.end))
+    merged: List[CutSpan] = [CutSpan(
+        start=ordered[0].start,
+        end=ordered[0].end,
+        reason=ordered[0].reason,
+        confidence=ordered[0].confidence,
+    )]
+    for cut in ordered[1:]:
+        current = merged[-1]
+        if cut.start <= current.end + 1e-3:
+            current.end = max(current.end, cut.end)
+            current.reason = _merge_reasons(current.reason, cut.reason)
+            current.confidence = max(current.confidence, cut.confidence)
+        else:
+            merged.append(
+                CutSpan(
+                    start=cut.start,
+                    end=cut.end,
+                    reason=cut.reason,
+                    confidence=cut.confidence,
+                )
+            )
+    return merged
 
 
 def transcript_to_json(transcript: TranscriptBundle) -> Dict[str, object]:
@@ -359,6 +438,17 @@ class PipelineOrchestrator:
             )
             llm_candidate_cuts.extend(semantic_candidates)
 
+        branding_candidates = edit_logic.detect_protected_term_mispronunciations(
+            transcript, self.config
+        )
+        if branding_candidates:
+            run_logger.debug(
+                "Branding candidate windows=%d total=%.2fs",
+                len(branding_candidates),
+                sum(c.duration for c in branding_candidates),
+            )
+            llm_candidate_cuts.extend(branding_candidates)
+
         if llm_candidate_cuts:
             run_logger.debug(
                 "Reference candidate cuts=%d total=%.2fs",
@@ -385,6 +475,7 @@ class PipelineOrchestrator:
         llm_cuts: List[CutSpan] = []
         llm_overlap_sec = 0.0
         llm_unique_sec = 0.0
+        llm_metrics_data: Dict[str, object] = _llm_metrics_summary(llm_cuts, llm_overlap_sec, llm_unique_sec)
 
         if self.config.llm_cut_refine and self.config.llm_provider != "none":
             try:
@@ -403,7 +494,9 @@ class PipelineOrchestrator:
                     self.config.llm_window_slack_sec,
                     run_logger,
                 )
+                llm_cuts = _coalesce_llm_cuts(llm_cuts)
                 llm_overlap_sec, llm_unique_sec = _llm_overlap_metrics(llm_cuts, heuristic_cuts)
+                llm_metrics_data = _llm_metrics_summary(llm_cuts, llm_overlap_sec, llm_unique_sec)
                 if llm_cuts:
                     llm_cut_path = media.export_cut_list(
                         llm_cuts, paths["artifacts"] / "llm_cuts.json"
@@ -450,6 +543,7 @@ class PipelineOrchestrator:
                 llm_cuts = []
                 llm_overlap_sec = 0.0
                 llm_unique_sec = 0.0
+                llm_metrics_data = _llm_metrics_summary(llm_cuts, llm_overlap_sec, llm_unique_sec)
 
         cuts = final_cuts
         cuts_path = paths["artifacts"] / "cuts.json"
@@ -481,6 +575,10 @@ class PipelineOrchestrator:
                 audio_transition_min_clip_ratio=self.config.audio_transition_min_clip_ratio,
                 audio_loudness_match=self.config.audio_loudness_match,
                 audio_transition_curve=self.config.audio_transition_curve,
+                audio_loudness_normalize=self.config.audio_loudness_normalize,
+                audio_loudness_target=self.config.loudness_target_lufs,
+                audio_loudness_lra=self.config.audio_loudness_norm_lra,
+                audio_loudness_true_peak=self.config.audio_loudness_norm_true_peak,
             )
             run_logger.info("Rendered video → %s", rendered_path)
 
@@ -558,6 +656,11 @@ class PipelineOrchestrator:
             metadata["quality"] = {"metrics": qa_metrics, "path": str(qa_path)}
         else:
             metadata["quality"] = {"metrics": {}, "path": None}
+
+        llm_metrics_path = paths["artifacts"] / "llm_metrics.json"
+        llm_metrics_path.write_text(json.dumps(llm_metrics_data, indent=2))
+        metadata.setdefault("cuts", {}).setdefault("llm", {})["metrics_path"] = str(llm_metrics_path)
+        run_logger.debug("Stored LLM metrics at %s", llm_metrics_path)
 
         run_logger.info("Generating creative assists …")
         llm_payload: Dict[str, object] = {}

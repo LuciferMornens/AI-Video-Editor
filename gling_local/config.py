@@ -1,10 +1,17 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import List, Literal, Optional
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
+
+
+class ProtectedTerm(BaseModel):
+    canonical: str
+    variants: List[str] = Field(default_factory=list)
+    max_start_sec: float | None = 120.0
 
 
 class PipelineConfig(BaseModel):
@@ -59,14 +66,17 @@ class PipelineConfig(BaseModel):
     llm_cut_allow_single_words: bool = False
     llm_cut_max_duration: float = 15.0
     llm_cut_extend_sec: float = 1.0
-    llm_allow_unbounded_cuts: bool = False
-    llm_window_slack_sec: float = 0.15
+    llm_allow_unbounded_cuts: bool = True
+    llm_window_slack_sec: float = 1.0
     semantic_redundancy_similarity: float = 0.82
     rambling_min_duration: float = 12.0
     rambling_unique_token_ratio: float = 0.35
     loudness_target_lufs: float = -16.0
     loudness_max_deviation: float = 2.0
     loudness_max_lra: float = 12.0
+    audio_loudness_normalize: bool = True
+    audio_loudness_norm_lra: float = 7.0
+    audio_loudness_norm_true_peak: float = -1.5
     llm_additional_prompt: Optional[str] = None
     llm_transcript_max_chars: int | None = None
     llm_reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = "medium"
@@ -83,6 +93,10 @@ class PipelineConfig(BaseModel):
     audio_transition_min_clip_ratio: float = 0.2
     audio_loudness_match: bool = False
     audio_transition_curve: Literal["linear", "sine", "log"] = "sine"
+    protected_terms: List[ProtectedTerm] = Field(default_factory=lambda: [
+        ProtectedTerm(canonical="lucci", variants=["lucie"], max_start_sec=180.0)
+    ])
+    protected_padding_sec: float = 0.25
     broll_provider: Literal["pexels", "storyblocks", "none"] = "none"
     pexels_api_key: Optional[str] = None
     log_level: str = "INFO"
@@ -150,6 +164,12 @@ class PipelineConfig(BaseModel):
             kwargs["loudness_max_deviation"] = float(env_val)
         if env_val := getenv("GLING_LOUDNESS_MAX_LRA"):
             kwargs["loudness_max_lra"] = float(env_val)
+        if env_val := getenv("GLING_AUDIO_LOUDNESS_NORMALIZE"):
+            kwargs["audio_loudness_normalize"] = env_val.lower() in {"1", "true", "yes", "on"}
+        if env_val := getenv("GLING_AUDIO_LOUDNESS_NORM_LRA"):
+            kwargs["audio_loudness_norm_lra"] = float(env_val)
+        if env_val := getenv("GLING_AUDIO_LOUDNESS_NORM_TRUE_PEAK"):
+            kwargs["audio_loudness_norm_true_peak"] = float(env_val)
         if env_val := getenv("GLING_LLM_ADDITIONAL_PROMPT"):
             kwargs["llm_additional_prompt"] = env_val
         if env_val := getenv("GLING_LLM_TRANSCRIPT_MAX_CHARS"):
@@ -189,6 +209,14 @@ class PipelineConfig(BaseModel):
         if env_val := getenv("GLING_AUDIO_TRANSITION_CURVE"):
             if env_val in {"linear", "sine", "log"}:
                 kwargs["audio_transition_curve"] = env_val
+        if env_val := getenv("GLING_PROTECTED_TERMS"):
+            try:
+                parsed = json.loads(env_val)
+                kwargs["protected_terms"] = parsed
+            except json.JSONDecodeError:
+                pass
+        if env_val := getenv("GLING_PROTECTED_PADDING_SEC"):
+            kwargs["protected_padding_sec"] = float(env_val)
         if env_val := getenv("GLING_BROLL_PROVIDER"):
             kwargs["broll_provider"] = env_val
         if env_val := getenv("PEXELS_API_KEY"):

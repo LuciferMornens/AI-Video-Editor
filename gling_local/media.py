@@ -94,6 +94,10 @@ def render_video_with_cuts(
     audio_transition_min_clip_ratio: float = 0.2,
     audio_loudness_match: bool = False,
     audio_transition_curve: str = "sine",
+    audio_loudness_normalize: bool = False,
+    audio_loudness_target: float = -16.0,
+    audio_loudness_lra: float = 7.0,
+    audio_loudness_true_peak: float = -1.5,
 ) -> Path:
     if not keep_segments:
         raise ValueError("keep_segments is empty; refusing to render an empty video")
@@ -213,13 +217,26 @@ def render_video_with_cuts(
         )
         overlay_labels.append(overlay_label)
 
+    output_audio_label = "outa"
     if overlay_labels:
         mix_inputs = "".join([f"[{base_audio_label}]"] + [f"[{lbl}]" for lbl in overlay_labels])
         filter_parts.append(
-            f"{mix_inputs}amix=inputs={1 + len(overlay_labels)}:normalize=0[outa]"
+            f"{mix_inputs}amix=inputs={1 + len(overlay_labels)}:normalize=0[{output_audio_label}]"
         )
     else:
-        filter_parts.append(f"[{base_audio_label}]anull[outa]")
+        filter_parts.append(f"[{base_audio_label}]anull[{output_audio_label}]")
+
+    if audio_loudness_normalize:
+        normalized_label = f"{output_audio_label}_norm"
+        loudnorm_filter = (
+            f"[{output_audio_label}]loudnorm="
+            f"I={audio_loudness_target:.1f}:"
+            f"LRA={max(audio_loudness_lra, 0.1):.1f}:"
+            f"TP={audio_loudness_true_peak:.1f}:"
+            "print_format=summary"
+        )
+        filter_parts.append(f"{loudnorm_filter}[{normalized_label}]")
+        output_audio_label = normalized_label
 
     filter_complex = ";".join(filter_parts)
     LOGGER.debug("FFmpeg filter graph: %s", filter_complex)
@@ -235,7 +252,7 @@ def render_video_with_cuts(
         "-map",
         f"[{video_output_label}]",
         "-map",
-        "[outa]",
+        f"[{output_audio_label}]",
         "-c:v",
         codec,
         "-crf",
@@ -276,19 +293,49 @@ def measure_audio_loudness(video_path: Path) -> Dict[str, float]:
                 value = line.split("Integrated loudness:")[-1].split("LUFS")[0].strip()
                 integrated = float(value)
             except (IndexError, ValueError):
-                continue
+                pass
+        elif "I:" in line and "LUFS" in line:
+            tokens = line.split()
+            for idx, token in enumerate(tokens):
+                if token.startswith("I:") and idx + 1 < len(tokens):
+                    candidate = tokens[idx + 1]
+                    candidate = candidate.replace("LUFS", "")
+                    try:
+                        integrated = float(candidate)
+                    except ValueError:
+                        continue
         if "Loudness range" in line and "LU" in line:
             try:
                 value = line.split("Loudness range:")[-1].split("LU")[0].strip()
                 lra = float(value)
             except (IndexError, ValueError):
-                continue
+                pass
+        elif "LRA:" in line and "LU" in line:
+            tokens = line.split()
+            for idx, token in enumerate(tokens):
+                if token.startswith("LRA:") and idx + 1 < len(tokens):
+                    candidate = tokens[idx + 1]
+                    candidate = candidate.replace("LU", "")
+                    try:
+                        lra = float(candidate)
+                    except ValueError:
+                        continue
         if "True peak" in line and "dBFS" in line:
             try:
                 value = line.split("True peak:")[-1].split("dBFS")[0].strip()
                 true_peak = float(value)
             except (IndexError, ValueError):
-                continue
+                pass
+        elif "Peak:" in line and "dBFS" in line:
+            tokens = line.split()
+            for idx, token in enumerate(tokens):
+                if token.startswith("Peak:") and idx + 1 < len(tokens):
+                    candidate = tokens[idx + 1]
+                    candidate = candidate.replace("dBFS", "")
+                    try:
+                        true_peak = float(candidate)
+                    except ValueError:
+                        continue
     return {
         "integrated_lufs": integrated if integrated is not None else float("nan"),
         "lra": lra if lra is not None else float("nan"),

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from gling_local import edit_logic
-from gling_local.config import PipelineConfig
+from gling_local.config import PipelineConfig, ProtectedTerm
 from gling_local.types import TranscriptBundle, TranscriptSegment, TranscriptWord
 
 
@@ -76,3 +76,26 @@ def test_detect_rambling_candidates_flags_low_density():
     assert candidate.reason == "rambling_low_density"
     assert candidate.start == rambling_segment.start
     assert candidate.end == rambling_segment.end
+
+
+def test_detect_protected_term_mispronunciations_flags_variant():
+    config = PipelineConfig(
+        protected_terms=[ProtectedTerm(canonical="acme", variants=["acnee"], max_start_sec=None)],
+        protected_padding_sec=0.2,
+    )
+    words = [
+        TranscriptWord(start=0.0, end=0.5, text="Welcome"),
+        TranscriptWord(start=0.5, end=1.0, text="to"),
+        TranscriptWord(start=1.0, end=1.5, text="Acnee"),
+        TranscriptWord(start=1.5, end=2.0, text="launch"),
+    ]
+    segment = TranscriptSegment(start=0.0, end=2.0, text="Welcome to Acnee launch", words=words)
+    bundle = _bundle_from_segments(segment)
+
+    cuts = edit_logic.detect_protected_term_mispronunciations(bundle, config)
+
+    assert len(cuts) == 1
+    cut = cuts[0]
+    assert cut.reason == "branding_mispronunciation:acme"
+    assert cut.start < words[2].start
+    assert cut.end > words[2].end

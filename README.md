@@ -5,12 +5,12 @@ This repository provides a local-first replica of the core productivity features
 ## Features
 - High-quality transcription via Deepgram Nova (smart format + filler capture) with optional local `faster-whisper` or OpenAI fallback.
 - Intelligent cut detection that combines filler-word patterns and adaptive silence removal.
-- Automatic render using `ffmpeg` with concatenated keep segments.
+- Automatic render using `ffmpeg` with configurable fade, crossfade, and smart policies plus optional loudness matching.
 - Creative assists: AI-generated title ideas and b-roll search prompts with optional Pexels lookup.
 - GPT-5 script doctor (low reasoning mode) that rewrites the transcript, flags redundant stretches, and drives precision cuts while keeping breathing room.
 - LLM-guided cut refinement plus full per-run logging (`runs/<id>/artifacts/pipeline.log`) capturing transcription stats, AI prompts/responses, edited script, and render steps.
 - Full per-run logging (written to `runs/<id>/artifacts/pipeline.log`) capturing transcription stats, heuristic decisions, LLM prompts/responses, and render steps.
-- CLI and FastAPI services for automation or integration into existing pipelines.
+- CLI and FastAPI services, plus dedicated audio QA (`python -m cli.audio_qa`) and benchmarking (`python -m cli.benchmark_transitions`) utilities.
 
 ## Quickstart
 
@@ -112,6 +112,8 @@ The REST surface is versioned under `/api/v1`:
 - `docs/architecture.md` – system design and extension points.
 - `gling_local/` – core pipeline modules (audio, transcription, edit logic, LLM, b-roll, orchestration).
 - `cli/glcli.py` – command-line interface.
+- `cli/audio_qa.py` – headphone-first QA harness that renders fade/crossfade/smart variants and outputs a checklist.
+- `cli/benchmark_transitions.py` – synthetic fixture generator and transition benchmark.
 - `api/main.py` – FastAPI service.
 
 ## Next Steps
@@ -119,10 +121,11 @@ The REST surface is versioned under `/api/v1`:
 - Train statistical filler detectors with logistic regression on word embeddings.
 - Extend renderer with auto-punch-in (zoom) filters for visual variety.
 - Ship a lightweight React front-end to browse runs and approve edits.
+- Extend audio QA tooling with perceptual-weighted metering and anomaly reports.
 
 ## Testing
 ```bash
 pip install .[dev]
-pytest
+pytest -m "not integration"
+pytest -m integration  # optional, requires ffmpeg and ~30s runtime
 ```
-(Initial unit tests TBD.)

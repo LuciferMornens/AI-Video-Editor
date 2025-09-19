@@ -63,9 +63,11 @@
 - Adds `Confidence` scoring using ASR probabilities and heuristics to avoid false positives.
 - Feeds transcript + heuristic cuts to LLM refinement layer when enabled (limits total removal ratio, minimum cut length).
 
-### `media.render`
-- Generates ffmpeg complex filter graphs to remove `CutSpan`s.
-- Supports `--preview` (burnt-in transcript, marked cuts) and `--final` outputs.
+### `media.render` & `audio_transitions`
+- `audio_transitions` builds segment graphs, computes fade lengths, drives smart crossfades, and performs optional LUFS matching with caching.
+- `media.render` assembles the final ffmpeg filter graph, logs it at DEBUG, and maps outputs for the renderer.
+- Supports policy switches (`fade`, `crossfade`, `smart`) and configurable curves/min ratios; loudness matching clamps gain adjustments to ±6 dB.
+- Still supports `--preview` (burnt-in transcript, marked cuts) and `--final` outputs.
 - Exports EDL/Final Cut XML for manual review.
 
 ### `llm`
@@ -81,6 +83,10 @@
 - `PipelineOrchestrator` coordinates steps, persists artifacts in run directory.
 - Each run uses a unique UUID with metadata JSON for reproducibility.
 - `logging_utils` configures per-run file + optional stdout handlers; logs include transcript summaries, heuristic stats, LLM prompts/responses.
+
+### Tooling Additions
+- `cli/audio_qa.py` renders fade/crossfade/smart variants, writes a QA checklist, and stores metadata for headphone review.
+- `cli/benchmark_transitions.py` generates deterministic fixtures and records runtime deltas between transition modes.
 
 ## Storage Layout
 ```

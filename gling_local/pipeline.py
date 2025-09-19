@@ -261,6 +261,12 @@ class PipelineOrchestrator:
                 preset=self.config.render_video_preset,
                 audio_bitrate=self.config.render_audio_bitrate,
                 pix_fmt=self.config.render_pix_fmt,
+                transition_mode=self.config.audio_transition_mode,
+                audio_fade_default_sec=self.config.audio_fade_default_sec,
+                audio_crossfade_sec=self.config.audio_crossfade_sec,
+                audio_transition_min_clip_ratio=self.config.audio_transition_min_clip_ratio,
+                audio_loudness_match=self.config.audio_loudness_match,
+                audio_transition_curve=self.config.audio_transition_curve,
             )
             run_logger.info("Rendered video → %s", rendered_path)
 

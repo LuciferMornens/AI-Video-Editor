@@ -34,3 +34,8 @@ packages = ["gling_local", "cli", "api"]
 [build-system]
 requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
+
+[tool.pytest.ini_options]
+markers = [
+    "integration: renders ffmpeg-based fixtures and performs audio analysis"
+]

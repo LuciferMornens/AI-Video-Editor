@@ -76,6 +76,12 @@ class PipelineConfig(BaseModel):
     render_audio_codec: str = "aac"
     render_audio_bitrate: str | None = "192k"
     render_pix_fmt: str | None = "yuv420p"
+    audio_transition_mode: Literal["fade", "crossfade", "smart"] = "fade"
+    audio_fade_default_sec: float = 0.12
+    audio_crossfade_sec: float = 0.18
+    audio_transition_min_clip_ratio: float = 0.2
+    audio_loudness_match: bool = False
+    audio_transition_curve: Literal["linear", "sine", "log"] = "sine"
     broll_provider: Literal["pexels", "storyblocks", "none"] = "none"
     pexels_api_key: Optional[str] = None
     log_level: str = "INFO"
@@ -150,6 +156,20 @@ class PipelineConfig(BaseModel):
             kwargs["render_audio_bitrate"] = env_val
         if env_val := getenv("GLING_RENDER_PIX_FMT"):
             kwargs["render_pix_fmt"] = env_val
+        if env_val := getenv("GLING_AUDIO_TRANSITION_MODE"):
+            if env_val in {"fade", "crossfade", "smart"}:
+                kwargs["audio_transition_mode"] = env_val
+        if env_val := getenv("GLING_AUDIO_FADE_DEFAULT_SEC"):
+            kwargs["audio_fade_default_sec"] = float(env_val)
+        if env_val := getenv("GLING_AUDIO_CROSSFADE_SEC"):
+            kwargs["audio_crossfade_sec"] = float(env_val)
+        if env_val := getenv("GLING_AUDIO_TRANSITION_MIN_CLIP_RATIO"):
+            kwargs["audio_transition_min_clip_ratio"] = float(env_val)
+        if env_val := getenv("GLING_AUDIO_LOUDNESS_MATCH"):
+            kwargs["audio_loudness_match"] = env_val.lower() in {"1", "true", "yes", "on"}
+        if env_val := getenv("GLING_AUDIO_TRANSITION_CURVE"):
+            if env_val in {"linear", "sine", "log"}:
+                kwargs["audio_transition_curve"] = env_val
         if env_val := getenv("GLING_BROLL_PROVIDER"):
             kwargs["broll_provider"] = env_val
         if env_val := getenv("PEXELS_API_KEY"):

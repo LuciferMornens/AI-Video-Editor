@@ -1,15 +1,29 @@
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 from dataclasses import asdict
 from pathlib import Path
-from typing import Iterable, List
+from typing import Dict, Iterable, List, Optional
 
+from .audio_transitions import (
+    LoudnessCache,
+    TransitionConfig,
+    apply_loudness_matching,
+    build_audio_fades,
+    build_crossfade_chain,
+    build_segment_nodes,
+    concat_tracks,
+    get_ffmpeg_curve,
+    smart_transition_decision,
+)
 from .types import CutSpan
 
+
+LOGGER = logging.getLogger(__name__)
+
 FFMPEG_BIN = "ffmpeg"
-AUDIO_FADE_SEC = 0.05
 
 
 def extract_audio(video_path: Path, target_dir: Path) -> Path:
@@ -48,7 +62,11 @@ def normalize_cuts(cuts: Iterable[CutSpan], total_duration: float) -> List[CutSp
     return merged
 
 
-def compute_keep_segments(cuts: Iterable[CutSpan], duration: float, min_duration: float = 0.05) -> List[tuple[float, float]]:
+def compute_keep_segments(
+    cuts: Iterable[CutSpan],
+    duration: float,
+    min_duration: float = 0.05,
+) -> List[tuple[float, float]]:
     keep: List[tuple[float, float]] = []
     cursor = 0.0
     for cut in normalize_cuts(cuts, duration):
@@ -70,33 +88,141 @@ def render_video_with_cuts(
     preset: str = "slow",
     audio_bitrate: str | None = "192k",
     pix_fmt: str | None = "yuv420p",
+    transition_mode: str = "fade",
+    audio_fade_default_sec: float = 0.12,
+    audio_crossfade_sec: float = 0.18,
+    audio_transition_min_clip_ratio: float = 0.2,
+    audio_loudness_match: bool = False,
+    audio_transition_curve: str = "sine",
 ) -> Path:
     if not keep_segments:
         raise ValueError("keep_segments is empty; refusing to render an empty video")
 
-    filter_parts: List[str] = []
-    concat_inputs: List[str] = []
-    for idx, (start, end) in enumerate(keep_segments):
-        duration = max(0.0, end - start)
-        fade = min(AUDIO_FADE_SEC, max(duration / 2 - 1e-3, 0.0))
-        filter_parts.append(
-            f"[0:v]trim=start={start:.3f}:end={end:.3f},setpts=PTS-STARTPTS[v{idx}]"
-        )
-        audio_trim = (
-            f"[0:a]atrim=start={start:.3f}:end={end:.3f},asetpts=PTS-STARTPTS"
-        )
-        if fade > 0:
-            audio_trim += (
-                f",afade=t=in:d={fade:.3f},afade=t=out:st={max(duration - fade, 0.0):.3f}:d={fade:.3f}"
-            )
-        filter_parts.append(f"{audio_trim}[a{idx}]")
-        concat_inputs.append(f"[v{idx}][a{idx}]")
-
-    filter_parts.append(
-        "".join(concat_inputs)
-        + f"concat=n={len(keep_segments)}:v=1:a=1[outv][outa]"
+    transition_cfg = TransitionConfig(
+        mode=transition_mode,
+        fade_default_sec=audio_fade_default_sec,
+        crossfade_sec=audio_crossfade_sec,
+        min_clip_ratio=audio_transition_min_clip_ratio,
+        loudness_match=audio_loudness_match,
+        curve=audio_transition_curve,
     )
+
+    segments = build_segment_nodes(keep_segments)
+
+    cache_path = output_path.parent / f"{video_path.stem}_loudness.json"
+    loudness_cache = LoudnessCache(cache_path if transition_cfg.loudness_match else None)
+    apply_loudness_matching(FFMPEG_BIN, segments, video_path, transition_cfg, loudness_cache)
+
+    filter_parts: List[str] = []
+
+    smart_decisions = None
+    if transition_cfg.mode == "smart":
+        smart_decisions = smart_transition_decision(
+            FFMPEG_BIN,
+            segments,
+            video_path,
+            transition_cfg,
+        )
+
+    crossfade_plan = build_crossfade_chain(segments, transition_cfg, smart_decisions)
+
+    overlay_sources: Dict[int, Optional[str]] = {i: None for i in range(len(segments))}
+    base_audio_labels: List[str] = []
+
+    for i, seg in enumerate(segments):
+        is_first = i == 0
+        is_last = i == len(segments) - 1
+        prev_overlap = crossfade_plan.prev_overlaps[i]
+        next_overlap = crossfade_plan.next_overlaps[i]
+
+        filter_parts.append(
+            f"[0:v]trim=start={seg.start:.3f}:end={seg.end:.3f},setpts=PTS-STARTPTS[{seg.video_label}]"
+        )
+
+        audio_filter = (
+            f"[0:a]atrim=start={seg.start:.3f}:end={seg.end:.3f},asetpts=PTS-STARTPTS"
+        )
+
+        if seg.gain_db != 0.0:
+            audio_filter += f",volume={seg.gain_db:.2f}dB"
+
+        raw_label = f"{seg.audio_label}_raw"
+        filter_parts.append(f"{audio_filter}[{raw_label}]")
+
+        base_source_label = raw_label
+        overlay_sources[i] = None
+        if crossfade_plan.prev_overlaps[i] is not None:
+            base_source_label = f"{seg.audio_label}_prefade"
+            overlay_label = f"{seg.audio_label}_overlay"
+            filter_parts.append(
+                f"[{raw_label}]asplit=2[{base_source_label}][{overlay_label}]"
+            )
+            overlay_sources[i] = overlay_label
+
+        fade_in, fade_out = build_audio_fades(
+            seg,
+            transition_cfg,
+            is_first,
+            is_last,
+            prev_overlap=prev_overlap,
+            next_overlap=next_overlap,
+        )
+
+        base_filters = []
+        if fade_in > 0:
+            curve = get_ffmpeg_curve(transition_cfg.curve)
+            base_filters.append(f"afade=t=in:d={fade_in:.3f}:curve={curve}")
+        if fade_out > 0:
+            curve = get_ffmpeg_curve(transition_cfg.curve)
+            fade_start = max(seg.duration - fade_out, 0.0)
+            base_filters.append(
+                f"afade=t=out:st={fade_start:.3f}:d={fade_out:.3f}:curve={curve}"
+            )
+
+        base_label = f"{seg.audio_label}_base"
+        if base_filters:
+            filter_parts.append(
+                f"[{base_source_label}]{','.join(base_filters)}[{base_label}]"
+            )
+        else:
+            filter_parts.append(f"[{base_source_label}]anull[{base_label}]")
+
+        base_audio_labels.append(base_label)
+
+    concat_filters, video_output_label, base_audio_label = concat_tracks(segments, base_audio_labels)
+    filter_parts.extend(concat_filters)
+
+    overlay_labels: List[str] = []
+    for idx, overlay in enumerate(crossfade_plan.overlays):
+        source_label = overlay_sources.get(overlay.segment_index)
+        if not source_label:
+            continue
+        trim_label = f"ov{idx}_trim"
+        filter_parts.append(
+            f"[{source_label}]atrim=start=0:end={overlay.overlap:.3f},asetpts=PTS-STARTPTS[{trim_label}]"
+        )
+        curve = get_ffmpeg_curve(transition_cfg.curve)
+        fade_label = f"{trim_label}_fade"
+        filter_parts.append(
+            f"[{trim_label}]afade=t=in:d={overlay.overlap:.3f}:curve={curve}[{fade_label}]"
+        )
+        delay_ms = max(int(round(overlay.start_time * 1000)), 0)
+        overlay_label = f"ov{idx}"
+        filter_parts.append(
+            f"[{fade_label}]adelay={delay_ms}:all=1[{overlay_label}]"
+        )
+        overlay_labels.append(overlay_label)
+
+    if overlay_labels:
+        mix_inputs = "".join([f"[{base_audio_label}]"] + [f"[{lbl}]" for lbl in overlay_labels])
+        filter_parts.append(
+            f"{mix_inputs}amix=inputs={1 + len(overlay_labels)}:normalize=0[outa]"
+        )
+    else:
+        filter_parts.append(f"[{base_audio_label}]anull[outa]")
+
     filter_complex = ";".join(filter_parts)
+    LOGGER.debug("FFmpeg filter graph: %s", filter_complex)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
@@ -107,7 +233,7 @@ def render_video_with_cuts(
         "-filter_complex",
         filter_complex,
         "-map",
-        "[outv]",
+        f"[{video_output_label}]",
         "-map",
         "[outa]",
         "-c:v",
@@ -141,4 +267,5 @@ __all__ = [
     "compute_keep_segments",
     "render_video_with_cuts",
     "export_cut_list",
+    "TransitionConfig",
 ]

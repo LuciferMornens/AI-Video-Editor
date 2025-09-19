@@ -31,13 +31,28 @@ def detect_filler_cuts(transcript: TranscriptBundle, config: PipelineConfig) -> 
     fillers = {_normalize(word) for word in config.filler_words}
     padding = config.filler_padding_sec
     cuts: List[CutSpan] = []
-    for segment in transcript.segments:
-        for word in segment.words:
-            normalized = _normalize(word.text)
-            if normalized in fillers:
-                start = max(0.0, word.start - padding)
-                end = min(transcript.duration, word.end + padding)
-                cuts.append(CutSpan(start=start, end=end, reason=f"filler:{normalized}"))
+    words: List[TranscriptWord] = list(transcript.iter_words())
+    if not words:
+        return cuts
+
+    for idx, word in enumerate(words):
+        normalized = _normalize(word.text)
+        if normalized not in fillers:
+            continue
+
+        prev_end = words[idx - 1].end if idx > 0 else 0.0
+        next_start = words[idx + 1].start if idx + 1 < len(words) else transcript.duration
+
+        gap_before = max(0.0, word.start - prev_end)
+        gap_after = max(0.0, next_start - word.end)
+        pre_pad = min(padding, gap_before / 2.0) if gap_before else 0.0
+        post_pad = min(padding, gap_after / 2.0) if gap_after else 0.0
+
+        start = max(0.0, word.start - pre_pad)
+        end = min(transcript.duration, word.end + post_pad)
+        if end <= start:
+            continue
+        cuts.append(CutSpan(start=start, end=end, reason=f"filler:{normalized}"))
     return cuts
 
 

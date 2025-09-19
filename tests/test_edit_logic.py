@@ -2,12 +2,33 @@ from __future__ import annotations
 
 from gling_local import edit_logic
 from gling_local.config import PipelineConfig
-from gling_local.types import TranscriptBundle, TranscriptSegment
+from gling_local.types import TranscriptBundle, TranscriptSegment, TranscriptWord
 
 
 def _bundle_from_segments(*segments: TranscriptSegment) -> TranscriptBundle:
     duration = max((seg.end for seg in segments), default=0.0)
     return TranscriptBundle(duration=duration, language="en", segments=list(segments))
+
+
+def test_detect_filler_cuts_respects_adjacent_words():
+    config = PipelineConfig(filler_padding_sec=0.15)
+    words = [
+        TranscriptWord(start=0.0, end=0.2, text="there"),
+        TranscriptWord(start=0.21, end=0.4, text="er"),
+        TranscriptWord(start=0.41, end=0.6, text="now"),
+    ]
+    segment = TranscriptSegment(start=0.0, end=0.6, text="there er now", words=words)
+    bundle = _bundle_from_segments(segment)
+
+    cuts = edit_logic.detect_filler_cuts(bundle, config)
+
+    assert len(cuts) == 1
+    cut = cuts[0]
+    assert cut.reason == "filler:er"
+    assert cut.start <= words[1].start
+    assert cut.end >= words[1].end
+    assert cut.start >= words[0].end
+    assert cut.end <= words[2].start
 
 
 def test_detect_redundant_take_candidates_flags_high_similarity():

@@ -18,15 +18,19 @@ def test_submit_run_success(tmp_path: Path) -> None:
         video_file = tmp_path / "source.mp4"
         video_file.write_text("src")
 
-        record = await registry.submit_run(video_file, language="en")
+        record = await registry.submit_run(video_file, language="en", transition_mode="smart")
         assert record.status == RunStatus.QUEUED
 
         finalized = await registry.wait_for_completion(record.run_id)
         assert finalized.status == RunStatus.SUCCEEDED
         assert finalized.work_dir and finalized.work_dir.exists()
         assert "transcript" in finalized.artifact_paths
+        assert finalized.options.transition_mode == "smart"
+        assert "transition_plan" in finalized.artifact_paths
         transcript_path = await registry.resolve_artifact(record.run_id, "transcript")
         assert transcript_path.exists()
+        transition_plan_path = await registry.resolve_artifact(record.run_id, "transition_plan")
+        assert transition_plan_path.exists()
         assert await registry.queue_depth() == 0
 
     anyio.run(scenario)
@@ -58,13 +62,14 @@ def test_refresh_from_disk(tmp_path: Path) -> None:
 
         video_file = tmp_path / "seed.mp4"
         video_file.write_text("seed")
-        orchestrator.run(video_file, run_id="persisted")
+        orchestrator.run(video_file, run_id="persisted", audio_transition_mode="crossfade")
 
         registry = RunRegistry(orchestrator, config)
         await registry.refresh_from_disk()
         record = await registry.get_run("persisted")
         assert record.status == RunStatus.SUCCEEDED
         assert record.artifact_paths["metadata"].exists()
+        assert record.options.transition_mode == "crossfade"
 
     anyio.run(scenario)
 

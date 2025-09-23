@@ -7,7 +7,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from ..services.registry import RunRecord, RunStatus
+from ..services.registry import RunRecord, RunStatus, TRANSITION_MODES
 from .common import PaginationMeta, StatusEnum
 
 StatusMapper = {
@@ -28,6 +28,9 @@ MEDIA_TYPES = {
     "log": "text/plain",
     "clean_script": "text/plain",
     "llm_refine": "application/json",
+    "transition_plan": "application/json",
+    "qa_report": "application/json",
+    "llm_metrics": "application/json",
 }
 
 
@@ -80,6 +83,10 @@ class RunOptionsModel(BaseModel):
     generate_titles: bool = True
     suggest_broll: bool = True
     video_path: Optional[str] = Field(default=None, description="Source video path (relative to working dir where possible).")
+    transition_mode: Optional[str] = Field(
+        default=None,
+        description="Audio transition policy applied during render (fade, crossfade, smart).",
+    )
 
     model_config = ConfigDict(extra="forbid")
 
@@ -91,6 +98,7 @@ class RunOptionsModel(BaseModel):
             generate_titles=record.options.generate_titles,
             suggest_broll=record.options.suggest_broll,
             video_path=_safe_path(record.options.video_path, working_dir),
+            transition_mode=record.options.transition_mode,
         )
 
 
@@ -104,6 +112,10 @@ class RunSubmissionRequest(BaseModel):
         default=None,
         description="Optional external run identifier (must match [A-Za-z0-9_-]{4,40}).",
     )
+    transition_mode: Optional[str] = Field(
+        default=None,
+        description="Override audio transition policy for this run (fade, crossfade, or smart).",
+    )
 
     model_config = ConfigDict(json_schema_extra={"required": ["video_path"]})
 
@@ -114,6 +126,16 @@ class RunSubmissionRequest(BaseModel):
             return value
         if not RUN_ID_PATTERN.match(value):
             raise ValueError("run_id must match pattern [A-Za-z0-9_-]{4,40}")
+        return value
+
+    @field_validator("transition_mode")
+    @classmethod
+    def _validate_transition_mode(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return value
+        if value not in TRANSITION_MODES:
+            allowed = ", ".join(sorted(TRANSITION_MODES))
+            raise ValueError(f"transition_mode must be one of: {allowed}")
         return value
 
 

@@ -17,6 +17,8 @@ from gling_local.types import PipelineArtifacts
 
 LOGGER = logging.getLogger(__name__)
 
+TRANSITION_MODES = {"fade", "crossfade", "smart"}
+
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -37,6 +39,7 @@ class RunOptions:
     render: bool
     generate_titles: bool
     suggest_broll: bool
+    transition_mode: Optional[str]
 
 
 @dataclass(slots=True)
@@ -69,6 +72,9 @@ class RunRegistry:
         "log",
         "clean_script",
         "llm_refine",
+        "transition_plan",
+        "qa_report",
+        "llm_metrics",
     }
 
     def __init__(self, orchestrator: PipelineOrchestrator, config: PipelineConfig) -> None:
@@ -89,12 +95,17 @@ class RunRegistry:
         generate_titles: bool = True,
         suggest_broll: bool = True,
         run_id: Optional[str] = None,
+        transition_mode: Optional[str] = None,
     ) -> RunRecord:
         resolved_video = video_path.expanduser().resolve()
         if not resolved_video.exists():
             raise FileNotFoundError(f"Video path does not exist: {resolved_video}")
         if not resolved_video.is_file():
             raise ValueError(f"Video path must be a file: {resolved_video}")
+        if transition_mode and transition_mode not in TRANSITION_MODES:
+            raise ValueError(
+                f"transition_mode must be one of {sorted(TRANSITION_MODES)}"
+            )
 
         async with self._lock:
             assigned_run_id = run_id or self._generate_run_id()
@@ -106,6 +117,7 @@ class RunRegistry:
                 render=render,
                 generate_titles=generate_titles,
                 suggest_broll=suggest_broll,
+                transition_mode=transition_mode or self._config.audio_transition_mode,
             )
             record = RunRecord(
                 run_id=assigned_run_id,
@@ -132,6 +144,7 @@ class RunRegistry:
                 generate_titles=record.options.generate_titles,
                 suggest_broll=record.options.suggest_broll,
                 run_id=record.run_id,
+                audio_transition_mode=record.options.transition_mode,
             )
             await self._mark_succeeded(record, artifacts)
         except Exception as exc:  # pragma: no cover - defensive logging path
@@ -294,6 +307,18 @@ class RunRegistry:
         if log_path.exists():
             collection["log"] = log_path
 
+        transition_plan_path = artifact_dir / "transition_plan.json"
+        if transition_plan_path.exists():
+            collection["transition_plan"] = transition_plan_path
+
+        qa_report_path = artifact_dir / "qa_report.json"
+        if qa_report_path.exists():
+            collection["qa_report"] = qa_report_path
+
+        llm_metrics_path = artifact_dir / "llm_metrics.json"
+        if llm_metrics_path.exists():
+            collection["llm_metrics"] = llm_metrics_path
+
         meta_artifacts = metadata.get("artifacts") if metadata else {}
         clean_script = meta_artifacts.get("clean_script_path")
         if clean_script:
@@ -335,6 +360,7 @@ class RunRegistry:
             render=True,
             generate_titles=True,
             suggest_broll=True,
+            transition_mode=(metadata.get("config") or {}).get("audio_transition_mode"),
         )
         record = RunRecord(
             run_id=run_id,
@@ -376,4 +402,4 @@ class RunRegistry:
         return None
 
 
-__all__ = ["RunRegistry", "RunRecord", "RunStatus", "RunOptions"]
+__all__ = ["RunRegistry", "RunRecord", "RunStatus", "RunOptions", "TRANSITION_MODES"]

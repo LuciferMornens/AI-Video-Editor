@@ -1,110 +1,158 @@
-# Local Gling Clone Architecture
+# Local Gling Clone Architecture (As of 23 Sep 2025)
 
-## Goals
-- Automated transcription with word-level timestamps.
-- Intelligent filler-word and silence removal driven by edit decision logic.
-- AI-assisted rewrite suggestions (summaries, title hooks) via LLM providers.
-- B-roll suggestion and asset alignment workflow.
-- REST + CLI surfaces for orchestration.
-- Modular components so different ASR/LLM/B-roll providers can be swapped without touching orchestration code.
+## Objectives
+- End-to-end local pipeline that mirrors gling.ai editing: ingest video, transcribe, decide cuts, render, and surface creative assists.
+- Provide both CLI and REST surfaces with identical capabilities (transition policies, artifact exports, metadata).
+- Keep components swappable: ASR, LLM, b-roll, and render heuristics are injected through `PipelineConfig` and environment variables.
+- Ship production-grade diagnostics: transition plans, QA checklists, logs, and metrics accompany each run.
 
-## System Overview
+## High-Level Flow
 ```
-                         ┌────────────────────┐
-                         │  Ingestion Service │
-                         │ (media.extract)    │
-                         └────────┬───────────┘
-                                  │
-                     audio/video metadata, waveform
-                                  │
-                      ┌───────────▼────────────┐
-                      │ Transcription Service │
-                      │ (transcription.*)     │
-                      └───────────┬───────────┘
-                                  │
-                    word-level transcript JSON
-                                  │
-                ┌─────────────────▼─────────────────┐
-                │ Edit Intelligence (edit_logic.*) │
-                │  - filler detection               │
-                │  - pause detection                │
-                │  - topic beats                    │
-                └───────────┬───────────┬──────────┘
-                            │           │
-             keep/cut list  │           │ topic summaries
-                            │           │
-                 ┌──────────▼────┐   ┌──▼────────────┐
-                 │ Render Engine │   │ Content LLM   │
-                 │ (media.render)│   │ (llm.*)       │
-                 └────────┬──────┘   └─────┬────────┘
-                          │                │
-            final video w/ smart cuts      │prompt → completions
-                          │                │
-                    ┌─────▼──────┐   ┌─────▼───────┐
-                    │ API (Fast) │   │ CLI Client │
-                    └────────────┘   └─────────────┘
+┌────────────┐   staged copy    ┌─────────────┐    transcript    ┌─────────────────┐
+│ CLI / API  ├─────────────────►│ PipelineOps │─────────────────►│ Edit Heuristics │
+└────┬───────┘                  │ (pipeline)  │                   │ (edit_logic)    │
+     │ run request              └─────┬───────┘                   └────┬────────────┘
+     │                                     │                          │ merged cuts
+     │                                     │ creative + transitions   │
+     │                           ┌────────▼────────┐        ┌────────▼─────────┐
+     │                           │ Transcription   │        │ LLM Refinement   │
+     │                           │ (transcription) │        │ (llm)            │
+     │                           └────────┬────────┘        └────────┬─────────┘
+     │                                    │                           │
+     │                         ┌──────────▼──────────┐   silence      │
+     │                         │ Audio Planning      │◄──────────────┘
+     │                         │ (audio_silence +    │
+     │                         │  audio_transitions) │
+     │                         └──────────┬──────────┘
+     │                                    │ fades/crossfades + plan
+     │                         ┌──────────▼──────────┐   loudness, artifacts
+     └────────────────────────►│ Renderer & Exports  │────────────────────────┐
+                               │ (media + transition │                        │
+                               │  plan + metadata)   │                        │
+                               └──────────┬──────────┘                        │
+                                          │ run directory                     │
+                                          ▼                                   ▼
+                                   On-disk artifacts                 API/CLI response
 ```
 
-## Components
+## Core Modules (`gling_local/`)
 
-### `media.extract`
-- Uses `ffmpeg` to demux audio (16 kHz mono wav) and extract frame metadata.
-- Provides loudness profiles for silence detection.
+### `pipeline.py`
+- `PipelineOrchestrator` is the single entry-point for both CLI and API.
+- Responsibilities by phase:
+  1. **Staging** – copies source video under `runs/<run-id>/input/` and creates per-run directories.
+  2. **Extraction** – `media.extract_audio` demuxes WAV, storing under `audio/`.
+  3. **Transcription** – delegates to provider selected in `PipelineConfig` (default `faster_whisper`); persists JSON + human-readable transcripts.
+  4. **Heuristic Cuts** – `edit_logic` derives filler/pause cuts, merges spans, and prepares metrics.
+  5. **LLM Refinement (optional)** – `llm` module refines cuts and produces cleaned scripts/titles/b-roll suggestions depending on config switches.
+  6. **Render Prep** – computes keep segments, allocates artifact paths, and primes audio transition debug collectors.
+  7. **Rendering** – `media.render_video_with_cuts` renders video with transition overrides, feeding `transition_debug` records.
+  8. **Diagnostics** – `transition_plan.write_transition_plan` enriches fades with transcript windows; `media.measure_audio_loudness` logs LUFS & range.
+  9. **Metadata** – writes `metadata.json` summarizing config (including the effective `audio_transition_mode`), cuts, QA metrics, creative assists, file paths.
+- Returns `PipelineArtifacts` with key paths for downstream services.
 
-### `transcription`
-- Default: `faster-whisper` local models (`base`, `medium`, `large-v3`).
-- Optional providers: `gpt-4o-transcribe` (OpenAI), classic OpenAI Whisper API, external HTTP services. Provider chosen via config environment variables.
-- `gpt-4o-transcribe` path handles automatic chunking for files larger than 25 MB and merges segment timestamps back into a `TranscriptBundle`.
-- Returns `TranscriptBundle` → segments + words + diarization labels.
+### `config.py`
+- `PipelineConfig` (Pydantic model) centralizes defaults and environment-driven overrides: transcription/LLM providers, audio transition knobs, loudness targets, working directory, etc.
+- `from_env()` reads `GLING_*` variables so CLI/API share configuration without code changes.
 
-### `edit_logic`
-- Filler dictionary + pause thresholds produced from heuristics and config.
-- Aligns transcript tokens to produce `CutSpan` objects.
-- Adds `Confidence` scoring using ASR probabilities and heuristics to avoid false positives.
-- Feeds transcript + heuristic cuts to LLM refinement layer when enabled (limits total removal ratio, minimum cut length).
+### `transcription.py`
+- Provider factory `build_transcriber` selects between `faster_whisper`, OpenAI Whisper, Deepgram Nova, or external HTTP executors.
+- Emits `TranscriptBundle` with segments/word-level metadata used in heuristics and transitions.
 
-### `media.render` & `audio_transitions`
-- `audio_transitions` builds segment graphs, computes fade lengths, drives smart crossfades, and performs optional LUFS matching with caching.
-- `media.render` assembles the final ffmpeg filter graph, logs it at DEBUG, and maps outputs for the renderer.
-- Supports policy switches (`fade`, `crossfade`, `smart`) and configurable curves/min ratios; loudness matching clamps gain adjustments to ±6 dB.
-- Still supports `--preview` (burnt-in transcript, marked cuts) and `--final` outputs.
-- Exports EDL/Final Cut XML for manual review.
+### `edit_logic.py`
+- Detects filler words (using configurable dictionary/padding) and pause-based cuts; merges overlaps and dedupes.
+- Offers helper summaries (coverage, confidence) consumed during metadata assembly.
 
-### `llm`
-- Thin provider layer (OpenAI, Anthropic, local models via `llama.cpp`).
-- Tasks: generate summaries, highlight reels, B-roll prompt suggestions.
-- GPT-4.1 script doctor receives timestamped transcript text plus heuristic candidate windows, returns polished script + JSON removal spans restricted to those windows, keeping total removal and span length within configured limits.
+### `audio_silence.py` & `audio_transitions.py`
+- `audio_silence` measures leading/trailing silence with ffmpeg `silencedetect`, attaching `SilenceProfile` data to segments.
+- `audio_transitions` uses silence info and config thresholds to choose fade vs crossfade durations, respecting minimum clip ratios and floors.
+- Debug data records per-segment overlap, gain, silence stats for transition plan exports.
 
-### `broll`
-- Consumes transcript + chapter markers to create keyword queries.
-- Integrations: Pexels API, Storyblocks (placeholder). Returns signed URLs or query strings.
+### `media.py`
+- Houses ffmpeg orchestration: extracting audio, computing keep segments, rendering the final cut, measuring integrated loudness, and exporting auxiliary assets (cut lists, A/V metrics).
+- Accepts transition settings from pipeline to keep CLI/API behavior in sync.
 
-### `workflow`
-- `PipelineOrchestrator` coordinates steps, persists artifacts in run directory.
-- Each run uses a unique UUID with metadata JSON for reproducibility.
-- `logging_utils` configures per-run file + optional stdout handlers; logs include transcript summaries, heuristic stats, LLM prompts/responses.
+### `transition_plan.py`
+- Loads transcript words and enriches transition debug records with head/tail tokens and word overlap heuristics.
+- Writes `transition_plan.json` for both pipeline runs and QA renders.
 
-### Tooling Additions
-- `cli/audio_qa.py` renders fade/crossfade/smart variants, writes a QA checklist, and stores metadata for headphone review.
-- `cli/benchmark_transitions.py` generates deterministic fixtures and records runtime deltas between transition modes.
+### `llm.py`
+- Builds provider-specific clients (OpenAI GPT-5, Anthropic, Ollama) depending on config.
+- Generates titles, b-roll prompts, and script rewrites while enforcing duration/coverage guardrails.
 
-## Storage Layout
+### `broll.py`
+- Translates LLM prompt output into provider-ready search queries (Pexels, Storyblocks, etc.).
+
+### `logging_utils.py`
+- Configures per-run file logging (`runs/<id>/artifacts/pipeline.log`) with optional stdout mirroring and blob truncation helpers for large transcripts.
+
+### `types.py`
+- Shared dataclasses for transcripts, cuts, and pipeline artifacts.
+
+## Interfaces
+
+### CLI (`cli/`)
+- `glcli.py` – primary entry point (`python -m cli.glcli <video>`). Flags mirror `PipelineConfig` overrides:
+  - `--fade`, `--crossfade`, `--smart` enforce audio transition policy.
+  - `--no-render`, `--no-titles`, `--no-broll`, `--language`, `--working-dir` adjust pipeline behavior.
+  - Prints JSON summary containing run id, working directory, transcript/cut paths, rendered output.
+- `audio_qa.py` – renders comparative fade/crossfade/smart outputs using existing keep segments, dumps QA checklist, `transition_plan.json`, and `qa_report.json` inside a QA directory.
+- `benchmark_transitions.py` – measures runtime of transition strategies for regression tracking.
+
+### API (`api/`)
+- `app.py` builds the FastAPI application with a lifespan context:
+  - Instantiates `PipelineConfig`, `PipelineOrchestrator`, and `RunRegistry` once.
+  - On startup, `RunRegistry.refresh_from_disk()` rebuilds state from existing run directories.
+- `services/registry.py` maintains in-memory run records with async task execution:
+  - Validates submissions (absolute video path, optional `transition_mode` ∈ {fade,crossfade,smart}).
+  - Queues `PipelineOrchestrator.run(...)` inside `asyncio.to_thread` to keep FastAPI loop responsive.
+  - Tracks artifact paths (including `transition_plan`, `qa_report`, `llm_metrics`) and enforces working-directory containment before serving downloads.
+- `routes/runs.py` exposes REST endpoints under `/api/v1/runs`:
+  - `POST /runs` submit a run with transition overrides, titles/b-roll switches, language hints.
+  - `GET /runs` paginated listing; `GET /runs/{id}` detailed snapshot including options and creative payloads.
+  - `GET /runs/{id}/artifacts` enumerates available artifacts; `GET /runs/{id}/artifacts/{name}` streams files (cuts, metadata, render, transition_plan, etc.).
+  - `GET /runs/{id}/transcript` convenience endpoint for transcript JSON.
+- `routes/health.py` reports process liveness and working directory stats (run count, disk path).
+
+## Artifacts & Directory Layout
+Each run lives under `runs/<run-id>/`:
 ```
-project_root/
-  runs/
-    <run-id>/
-      input/
-      audio/
-      transcripts/
-      artifacts/
+input/                # staged original video
+audio/audio.wav       # extracted wave
+transcripts/          # transcript.json + human-readable variants
+artifacts/
+  cuts.json
+  llm_cuts.json (optional)
+  transition_plan.json
+  qa_report.json
+  llm_metrics.json
+  metadata.json
+  pipeline.log
+  clean_script.txt (if LLM script doctor runs)
+  llm_refine.json (optional prompt/response dump)
+  <video>_cut.mp4 (when render=True)
 ```
+Additional QA outputs (from `audio_qa.py`) live alongside the source video under `<video>/../qa_outputs/` with mode-specific MP4s and transition plan files.
 
-## Extension Points
-- Custom heuristics through `plugins/` module auto-discovery.
-- Message bus hooks (Kafka / Redis Streams) for scaling.
-- Replace ASR or LLM providers without code changes.
+## Configuration Surface
+- Environment variables prefixed with `GLING_` drive most behavior (`GLING_AUDIO_TRANSITION_MODE`, `GLING_WORKING_DIR`, provider keys, loudness targets, etc.).
+- Pydantic ensures type validation; defaults favor an entirely local flow (faster-whisper + no external LLM).
+- CLI flags or API payload fields override config for a single run (e.g., `transition_mode` forcing `fade`).
 
-## Quality Strategy
-- Deterministic unit tests with `pytest` for edit logic.
-- Snapshot transcripts for regression checking.
-- Synthetic video fixtures to validate ffmpeg cut correctness.
+## Observability & Diagnostics
+- `transition_plan.json` exposes per-cut silence/gain/word overlap data for debugging doubled words.
+- `qa_report.json` captures loudness metrics and checklist instructions.
+- Run logs include transcript previews, cut statistics, LLM interactions, and loudness warnings.
+- API responses bubble up artifact URLs so remote clients can inspect diagnostics without filesystem access.
+
+## Testing Strategy
+- Pytest suite (35 tests) covers:
+  - Run registry lifecycle (`tests/test_run_registry.py`, `tests/test_api_restart.py`).
+  - Audio transition heuristics (`tests/test_media_transitions.py`), transition-plan enrichment, loudness checks, and ffmpeg integration stubs.
+  - Edit-logic scenarios, LLM guardrails, and API contract tests (`tests/test_api_runs.py`).
+- Tests rely on `tests/_stubs.py` which simulates pipeline runs while producing transition plans and metadata consistent with production code.
+
+## Future Considerations
+- Replace remaining Pydantic class-based Config usage with `ConfigDict` to eliminate deprecation warnings.
+- Optional discovery endpoint for supported transition policies or providers to assist remote clients.
+- Potential job queue abstraction if concurrency beyond local async tasks is required.

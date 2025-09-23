@@ -196,11 +196,10 @@ def test_inspect_segment_edges_parses_edge_silence(monkeypatch: pytest.MonkeyPat
 
     def fake_run(cmd, capture_output=True, text=True, check=False):
         start_idx = cmd.index("-ss") + 1
-        to_idx = cmd.index("-to") + 1
+        duration_idx = cmd.index("-t") + 1
         start = float(cmd[start_idx])
-        end = float(cmd[to_idx])
-        window = end - start
-        issued.append((start, end))
+        window = float(cmd[duration_idx])
+        issued.append((start, window))
         if start < 0.5:
             stderr = "silence_start: 0.00\nsilence_end: 0.08 | silence_duration: 0.08\n"
         else:

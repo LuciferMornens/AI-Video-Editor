@@ -25,6 +25,7 @@ class StubPipelineOrchestrator:
         generate_titles: bool = True,
         suggest_broll: bool = True,
         run_id: Optional[str] = None,
+        audio_transition_mode: Optional[str] = None,
     ) -> PipelineArtifacts:
         if self.fail_on and self.fail_on in video_path.name:
             raise RuntimeError("forced failure")
@@ -57,14 +58,33 @@ class StubPipelineOrchestrator:
         clean_script_path = artifact_dir / "clean_script.txt"
         clean_script_path.write_text("clean")
 
+        transition_plan_path = artifact_dir / "transition_plan.json"
+        transition_plan_path.write_text(
+            json.dumps(
+                {
+                    "mode": audio_transition_mode or self.config.audio_transition_mode,
+                    "segments": [],
+                }
+            )
+        )
+
+        qa_report_path = artifact_dir / "qa_report.json"
+        qa_report_path.write_text(json.dumps({"audio_loudness": {}}))
+
+        llm_metrics_path = artifact_dir / "llm_metrics.json"
+        llm_metrics_path.write_text(json.dumps({"count": 0}))
+
         render_path = None
         if render:
             render_path = artifact_dir / f"{video_path.stem}_cut.mp4"
             render_path.write_bytes(b"render")
 
+        config_snapshot = self.config.model_dump(mode="json")
+        config_snapshot["audio_transition_mode"] = audio_transition_mode or self.config.audio_transition_mode
+
         metadata = {
             "run_id": assigned,
-            "config": self.config.model_dump(mode="json"),
+            "config": config_snapshot,
             "keep_segments": [],
             "cuts": {"final_count": 0},
             "artifacts": {

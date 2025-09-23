@@ -332,11 +332,13 @@ class PipelineOrchestrator:
         generate_titles: bool = True,
         suggest_broll: bool = True,
         run_id: Optional[str] = None,
+        audio_transition_mode: Optional[str] = None,
     ) -> PipelineArtifacts:
         effective_run_id = _normalize_run_id(run_id)
         base_dir = self.config.working_dir / effective_run_id
         if run_id is not None and base_dir.exists() and any(base_dir.iterdir()):
             raise FileExistsError(f"Run directory already exists: {base_dir}")
+        transition_mode = audio_transition_mode or self.config.audio_transition_mode
         paths = {
             "input": base_dir / "input",
             "audio": base_dir / "audio",
@@ -571,7 +573,7 @@ class PipelineOrchestrator:
                 preset=self.config.render_video_preset,
                 audio_bitrate=self.config.render_audio_bitrate,
                 pix_fmt=self.config.render_pix_fmt,
-                transition_mode=self.config.audio_transition_mode,
+                transition_mode=transition_mode,
                 audio_fade_default_sec=self.config.audio_fade_default_sec,
                 audio_crossfade_sec=self.config.audio_crossfade_sec,
                 audio_transition_min_clip_ratio=self.config.audio_transition_min_clip_ratio,
@@ -592,7 +594,7 @@ class PipelineOrchestrator:
                     plan_path,
                     transition_debug,
                     transcript_words,
-                    mode=self.config.audio_transition_mode,
+                    mode=transition_mode,
                 )
                 run_logger.debug("Stored transition plan at %s", plan_path)
 
@@ -625,9 +627,12 @@ class PipelineOrchestrator:
                     lra,
                 )
 
+        config_snapshot = self.config.model_dump(mode="json")
+        config_snapshot["audio_transition_mode"] = transition_mode
+
         metadata: Dict[str, object] = {
             "run_id": effective_run_id,
-            "config": self.config.model_dump(mode="json"),
+            "config": config_snapshot,
             "keep_segments": keep_segments,
             "cuts": {
                 "heuristic": {

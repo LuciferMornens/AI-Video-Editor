@@ -81,10 +81,24 @@ The REST surface is versioned under `/api/v1`:
             "language": "en",
             "render": true,
             "generate_titles": true,
-            "suggest_broll": false
+            "suggest_broll": false,
+            "transition_mode": "smart"
           }'
   ```
   Response (`202 Accepted`) returns the run identifier, initial status, and hyperlinks.
+
+  Minimal run with titles/b-roll disabled and fade-only audio transitions:
+  ```bash
+  curl -X POST http://localhost:8000/api/v1/runs \
+       -H "Content-Type: application/json" \
+       -d '{
+             "video_path": "/Volumes/ExternalSSD/video-recordings/app.mp4",
+             "render": true,
+             "generate_titles": false,
+             "suggest_broll": false,
+             "transition_mode": "fade"
+           }'
+  ```
 
 - **List runs**
   ```bash
@@ -101,7 +115,7 @@ The REST surface is versioned under `/api/v1`:
   curl -L http://localhost:8000/api/v1/runs/<run_id>/artifacts/cuts -o cuts.json
   curl -L http://localhost:8000/api/v1/runs/<run_id>/transcript -o transcript.json
   ```
-  Supported artifact names: `transcript`, `cuts`, `metadata`, `render`, `log`, `clean_script`, `llm_refine`.
+  Supported artifact names: `transcript`, `cuts`, `metadata`, `render`, `log`, `clean_script`, `llm_refine`, `transition_plan`, `qa_report`, `llm_metrics`.
 
 - **Health check**
   ```bash

@@ -18,6 +18,12 @@
 - Installed project + dev extras into Python 3.10.18 with `python3.10 -m pip install -e '.[dev]'` (aligns with `requires-python >=3.10`).
 - Ran targeted suites (`python3.10 -m pytest tests/test_run_registry.py tests/test_api_restart.py tests/test_transition_plan.py`) then the full `python3.10 -m pytest`; all 35 tests pass, only the pydantic Config deprecation warning remains.
 
+## LLM Prompt & Boundary Refinement (00:30 CET)
+- Reworked the LLM cut system/user prompts to emphasize autonomous removal of redundancy and dull stretches while preserving unique insights, ensuring the assistant rewrites valuable content instead of deleting it.
+- Tightened LLM cut snapping by introducing a `llm_pause_boundary_sec` guard and priority-weighted boundary selection so removals prefer genuine pauses and heuristic anchors over arbitrary word edges.
+- Adjusted `_snap_llm_cuts` tests to cover the nearest-boundary behavior and confirmed the sharper snapping still generates valid JSON across the suite.
+- Full `python3.10 -m pytest` rerun remains green (35 passed, 1 known pydantic warning).
+
 ## Documentation & CLI/Request Updates
 - Augmented README API instructions with both the smart-mode template and a copy-ready fade-only curl example pointing at `/Volumes/ExternalSSD/video-recordings/app.mp4` with titles/b-roll disabled.
 

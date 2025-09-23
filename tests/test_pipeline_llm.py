@@ -19,11 +19,17 @@ def test_snap_llm_cuts_aligns_to_nearest_boundaries():
     heuristics = [CutSpan(start=4.0, end=4.6, reason="silence")]
     llm_cut = CutSpan(start=1.15, end=2.05, reason="redundant_take")
 
-    snapped = _snap_llm_cuts([llm_cut], transcript, heuristics, slack=0.4)
+    snapped = _snap_llm_cuts(
+        [llm_cut],
+        transcript,
+        heuristics,
+        slack=0.4,
+        pause_threshold=0.18,
+    )
 
     assert len(snapped) == 1
     aligned = snapped[0]
-    assert aligned.start == words[0].end  # snaps down to 1.0 boundary
+    assert aligned.start == words[1].start  # snaps to the nearest forward boundary (1.2)
     assert aligned.end == words[1].end  # snaps up to 2.0 boundary
     assert aligned.reason == llm_cut.reason
 
@@ -37,7 +43,13 @@ def test_snap_llm_cuts_keeps_original_when_no_boundary_within_slack():
     heuristics: list[CutSpan] = []
     llm_cut = CutSpan(start=2.0, end=2.5, reason="rambling")
 
-    snapped = _snap_llm_cuts([llm_cut], transcript, heuristics, slack=0.2)
+    snapped = _snap_llm_cuts(
+        [llm_cut],
+        transcript,
+        heuristics,
+        slack=0.2,
+        pause_threshold=0.18,
+    )
 
     assert len(snapped) == 1
     aligned = snapped[0]
@@ -52,7 +64,13 @@ def test_snap_llm_cuts_bypasses_snapping_when_negative_slack():
     heuristics: list[CutSpan] = []
     llm_cut = CutSpan(start=1.7, end=2.6, reason="experiment")
 
-    snapped = _snap_llm_cuts([llm_cut], transcript, heuristics, slack=-1.0)
+    snapped = _snap_llm_cuts(
+        [llm_cut],
+        transcript,
+        heuristics,
+        slack=-1.0,
+        pause_threshold=0.18,
+    )
 
     assert len(snapped) == 1
     aligned = snapped[0]

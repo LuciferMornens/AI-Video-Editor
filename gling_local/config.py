@@ -68,6 +68,7 @@ class PipelineConfig(BaseModel):
     llm_cut_extend_sec: float = 1.0
     llm_allow_unbounded_cuts: bool = True
     llm_window_slack_sec: float = 1.0
+    llm_pause_boundary_sec: float = 0.18
     semantic_redundancy_similarity: float = 0.82
     rambling_min_duration: float = 12.0
     rambling_unique_token_ratio: float = 0.35
@@ -152,6 +153,8 @@ class PipelineConfig(BaseModel):
             kwargs["llm_allow_unbounded_cuts"] = env_val.lower() in {"1", "true", "yes", "on"}
         if env_val := getenv("GLING_LLM_WINDOW_SLACK_SEC"):
             kwargs["llm_window_slack_sec"] = float(env_val)
+        if env_val := getenv("GLING_LLM_PAUSE_BOUNDARY_SEC"):
+            kwargs["llm_pause_boundary_sec"] = float(env_val)
         if env_val := getenv("GLING_SEMANTIC_REDUNDANCY_SIMILARITY"):
             kwargs["semantic_redundancy_similarity"] = float(env_val)
         if env_val := getenv("GLING_RAMBLING_MIN_DURATION"):

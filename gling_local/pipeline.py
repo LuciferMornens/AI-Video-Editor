@@ -171,40 +171,74 @@ def _llm_metrics_summary(
 def _collect_safe_boundaries(
     transcript: TranscriptBundle,
     heuristic_cuts: List[CutSpan],
-) -> List[float]:
-    boundaries: set[float] = {0.0, max(0.0, transcript.duration)}
+    pause_threshold: float,
+) -> Dict[float, int]:
+    pause_threshold = max(0.0, pause_threshold)
+
+    def clamp(value: float) -> float:
+        return max(0.0, min(transcript.duration, value))
+
+    boundaries: Dict[float, int] = {}
+
+    def register(value: float, priority: int) -> None:
+        pos = clamp(value)
+        existing = boundaries.get(pos)
+        if existing is None or priority < existing:
+            boundaries[pos] = priority
+
+    register(0.0, 0)
+    register(transcript.duration, 0)
+
     for segment in transcript.segments:
-        boundaries.add(max(0.0, min(transcript.duration, segment.start)))
-        boundaries.add(max(0.0, min(transcript.duration, segment.end)))
+        register(segment.start, 0)
+        register(segment.end, 0)
+
+        prev_end: float | None = None
         for word in segment.words:
-            boundaries.add(max(0.0, min(transcript.duration, word.start)))
-            boundaries.add(max(0.0, min(transcript.duration, word.end)))
+            word_start = clamp(word.start)
+            word_end = clamp(word.end)
+            register(word_start, 2)
+            register(word_end, 2)
+            if prev_end is not None:
+                gap = word_start - prev_end
+                if gap >= pause_threshold:
+                    register(prev_end, 0)
+                    register(word_start, 0)
+            prev_end = word_end
+
     for cut in heuristic_cuts:
-        boundaries.add(max(0.0, min(transcript.duration, cut.start)))
-        boundaries.add(max(0.0, min(transcript.duration, cut.end)))
-    sorted_boundaries = sorted(boundaries)
-    return sorted_boundaries
+        register(cut.start, 0)
+        register(cut.end, 0)
+
+    return boundaries
 
 
 def _snap_point(
     value: float,
-    boundaries: List[float],
+    boundaries: Dict[float, int],
     slack: float,
     *,
     prefer_floor: bool,
 ) -> Optional[float]:
-    candidates = [b for b in boundaries if abs(b - value) <= slack]
+    candidates = [
+        (pos, priority)
+        for pos, priority in boundaries.items()
+        if abs(pos - value) <= slack
+    ]
     if not candidates:
         return None
-    if prefer_floor:
-        floor_candidates = [b for b in candidates if b <= value]
-        if floor_candidates:
-            return max(floor_candidates)
-        return min(candidates)
-    ceiling_candidates = [b for b in candidates if b >= value]
-    if ceiling_candidates:
-        return min(ceiling_candidates)
-    return max(candidates)
+    best_priority = min(priority for _, priority in candidates)
+    positions = [pos for pos, priority in candidates if priority == best_priority]
+
+    def score(pos: float) -> tuple[float, int, float]:
+        direction_penalty = 0
+        if prefer_floor:
+            direction_penalty = 0 if pos <= value else 1
+        else:
+            direction_penalty = 0 if pos >= value else 1
+        return (abs(pos - value), direction_penalty, pos if prefer_floor else -pos)
+
+    return min(positions, key=score)
 
 
 def _snap_llm_cuts(
@@ -212,6 +246,7 @@ def _snap_llm_cuts(
     transcript: TranscriptBundle,
     heuristic_cuts: List[CutSpan],
     slack: float,
+    pause_threshold: float,
     logger: Optional[logging.Logger] = None,
 ) -> List[CutSpan]:
     if not cuts:
@@ -222,7 +257,7 @@ def _snap_llm_cuts(
             for cut in cuts
         ]
     slack = max(0.0, slack)
-    boundaries = _collect_safe_boundaries(transcript, heuristic_cuts)
+    boundaries = _collect_safe_boundaries(transcript, heuristic_cuts, pause_threshold)
     snapped: List[CutSpan] = []
     for cut in cuts:
         start = _snap_point(cut.start, boundaries, slack, prefer_floor=True)
@@ -495,6 +530,7 @@ class PipelineOrchestrator:
                     transcript,
                     heuristic_cuts,
                     self.config.llm_window_slack_sec,
+                    self.config.llm_pause_boundary_sec,
                     run_logger,
                 )
                 llm_cuts = _coalesce_llm_cuts(llm_cuts)

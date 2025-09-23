@@ -59,10 +59,10 @@ export PEXELS_API_KEY=your-key                     # optional b-roll
 
 ### Run via CLI
 ```bash
-python -m cli.glcli /path/to/video.mp4 --language en
+python -m cli.glcli /path/to/video.mp4 --language en --smart
 ```
-Outputs include transcript JSON, cut list, rendered video, and metadata under `runs/<run-id>/`.
-AI rewrite + cut reasoning land in `artifacts/clean_script.txt`, `artifacts/llm_refine.json`, and the run log.
+Switch `--smart` for `--fade` or `--crossfade` to select the audio transition policy without touching environment variables. Outputs include transcript JSON, cut list, rendered video, a transition plan, and metadata under `runs/<run-id>/`.
+AI rewrite + cut reasoning land in `artifacts/clean_script.txt`, `artifacts/llm_refine.json`, the run log, and `artifacts/transition_plan.json` chronicles the per-cut silence analysis.
 
 ### Run via API
 Start the server:
@@ -107,6 +107,23 @@ The REST surface is versioned under `/api/v1`:
   ```bash
   curl http://localhost:8000/api/v1/health
   ```
+
+## How to Run Audio QA
+1. Produce a run so we have `keep_segments` metadata (adjust flags as needed):
+   ```bash
+   python3.10 -m cli.glcli /Users/lucifermornens/Downloads/wcut_ai/kickstarter.mp4 --language en --smart
+   ```
+   The CLI prints the run id; metadata will land under `runs/<run-id>/artifacts/metadata.json`.
+
+2. Render fade, crossfade, and smart variants for review:
+```bash
+python3.10 -m cli.audio_qa /Users/lucifermornens/Downloads/wcut_ai/kickstarter.mp4 \
+  --metadata runs/<run-id>/artifacts/metadata.json \
+  --mode fade --mode crossfade --mode smart \
+  --out /Users/lucifermornens/Downloads/wcut_ai/runs/qa_kickstarter \
+  --loudness-match --fade 0.12 --crossfade 0.18 --curve sine
+```
+The QA command now also writes `transition_plan.json` in the output directory, capturing per-cut silence readings, fade lengths, and transcript snippets so you can spot risky overlaps quickly.
 
 ## Project Layout
 - `docs/architecture.md` – system design and extension points.

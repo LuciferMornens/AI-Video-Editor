@@ -9,6 +9,41 @@ from typing import Dict, List, Optional, Tuple
 
 
 LOGGER = logging.getLogger(__name__)
+try:
+    from .audio_silence import (
+    MIN_ANALYSIS_WINDOW_SEC,
+    MIN_FADE_FLOOR_SEC,
+    MIN_EDGE_SILENCE_FOR_OVERLAY_SEC,
+    MIN_OVERLAP_SEC,
+    MIN_SILENCE_RUN_SEC,
+    SILENCE_OVERLAP_PAD_SEC,
+    SilenceProfile,
+    collect_silence_profiles,
+        inspect_segment_edges,
+    )
+except ImportError:  # pragma: no cover - allow direct execution in tests
+    import importlib.util
+    import sys
+
+    _SILENCE_SPEC = importlib.util.spec_from_file_location(
+        "audio_silence",
+        Path(__file__).resolve().parent / "audio_silence.py",
+    )
+    if _SILENCE_SPEC is None or _SILENCE_SPEC.loader is None:  # pragma: no cover - defensive
+        raise
+    _silence_module = importlib.util.module_from_spec(_SILENCE_SPEC)
+    sys.modules.setdefault("audio_silence", _silence_module)
+    _SILENCE_SPEC.loader.exec_module(_silence_module)
+
+    MIN_ANALYSIS_WINDOW_SEC = _silence_module.MIN_ANALYSIS_WINDOW_SEC
+    MIN_FADE_FLOOR_SEC = _silence_module.MIN_FADE_FLOOR_SEC
+    MIN_EDGE_SILENCE_FOR_OVERLAY_SEC = _silence_module.MIN_EDGE_SILENCE_FOR_OVERLAY_SEC
+    MIN_OVERLAP_SEC = _silence_module.MIN_OVERLAP_SEC
+    MIN_SILENCE_RUN_SEC = _silence_module.MIN_SILENCE_RUN_SEC
+    SILENCE_OVERLAP_PAD_SEC = _silence_module.SILENCE_OVERLAP_PAD_SEC
+    SilenceProfile = _silence_module.SilenceProfile
+    collect_silence_profiles = _silence_module.collect_silence_profiles
+    inspect_segment_edges = _silence_module.inspect_segment_edges
 
 
 @dataclass
@@ -33,6 +68,7 @@ class SegmentNode:
     audio_label: str
     loudness_lufs: Optional[float] = None
     gain_db: float = 0.0
+    silence: Optional[SilenceProfile] = None
 
 
 @dataclass
@@ -134,6 +170,18 @@ def build_audio_fades(
         else:
             fade_out = min(fade_out_target, max_fade)
 
+    profile = segment.silence
+    if profile:
+        pad = max(SILENCE_OVERLAP_PAD_SEC, MIN_FADE_FLOOR_SEC)
+        if fade_in > 0 and prev_overlap is None:
+            allowed = profile.leading_seconds + pad if profile.leading_seconds > 0 else pad
+            fade_in = min(fade_in, allowed)
+            fade_in = max(MIN_FADE_FLOOR_SEC, fade_in)
+        if fade_out > 0 and next_overlap is None:
+            allowed = profile.trailing_seconds + pad if profile.trailing_seconds > 0 else pad
+            fade_out = min(fade_out, allowed)
+            fade_out = max(MIN_FADE_FLOOR_SEC, fade_out)
+
     return fade_in, fade_out
 
 
@@ -152,65 +200,64 @@ def detect_silence_boundaries(
     segment: SegmentNode,
     threshold_sec: float = 0.1,
 ) -> Tuple[bool, bool]:
-    has_silence_start = False
-    has_silence_end = False
+    analysis_window = max(threshold_sec * 2.5, MIN_ANALYSIS_WINDOW_SEC)
+    profile = inspect_segment_edges(
+        ffmpeg_bin,
+        video_path,
+        segment,
+        analysis_window=analysis_window,
+        min_silence_sec=max(threshold_sec, MIN_SILENCE_RUN_SEC),
+    )
+    return profile.has_leading, profile.has_trailing
 
-    try:
-        check_start = min(segment.start + threshold_sec, segment.end)
-        cmd_start = [
-            ffmpeg_bin,
-            "-i",
-            str(video_path),
-            "-ss",
-            str(segment.start),
-            "-to",
-            str(check_start),
-            "-af",
-            "silencedetect=n=-40dB:d=0.05",
-            "-f",
-            "null",
-            "-",
-        ]
-        result_start = subprocess.run(
-            cmd_start,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if "silence_start" in result_start.stderr:
-            has_silence_start = True
 
-        check_end = max(segment.end - threshold_sec, segment.start)
-        cmd_end = [
-            ffmpeg_bin,
-            "-i",
-            str(video_path),
-            "-ss",
-            str(check_end),
-            "-to",
-            str(segment.end),
-            "-af",
-            "silencedetect=n=-40dB:d=0.05",
-            "-f",
-            "null",
-            "-",
-        ]
-        result_end = subprocess.run(
-            cmd_end,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if "silence_end" in result_end.stderr:
-            has_silence_end = True
-        elif "silence_start" in result_end.stderr:
-            # silencedetect omits silence_end when the clip terminates in silence;
-            # seeing silence_start in the tail window is still evidence of trailing silence.
-            has_silence_end = True
-    except Exception as exc:  # pragma: no cover - defensive logging only
-        LOGGER.debug("Silence detection failed for segment %s: %s", segment.idx, exc)
+def _calculate_overlap_seconds(
+    current_seg: SegmentNode,
+    next_seg: SegmentNode,
+    transition_cfg: TransitionConfig,
+    desired_ratio: float = 1.0,
+) -> float:
+    if transition_cfg.crossfade_sec <= 0:
+        return 0.0
 
-    return has_silence_start, has_silence_end
+    trailing = current_seg.silence.trailing_seconds if current_seg.silence else 0.0
+    leading = next_seg.silence.leading_seconds if next_seg.silence else 0.0
+
+    trailing = max(trailing, 0.0)
+    leading = max(leading, 0.0)
+
+    if (
+        trailing < MIN_EDGE_SILENCE_FOR_OVERLAY_SEC
+        or leading < MIN_EDGE_SILENCE_FOR_OVERLAY_SEC
+    ):
+        return 0.0
+
+    base_target = transition_cfg.crossfade_sec * max(0.0, min(desired_ratio, 1.0))
+    if base_target <= 0.0:
+        return 0.0
+
+    segment_bounds = (
+        current_seg.duration * transition_cfg.min_clip_ratio,
+        next_seg.duration * transition_cfg.min_clip_ratio,
+    )
+
+    silence_caps = (
+        trailing + SILENCE_OVERLAP_PAD_SEC,
+        leading + SILENCE_OVERLAP_PAD_SEC,
+        trailing + leading + SILENCE_OVERLAP_PAD_SEC,
+    )
+
+    overlap = min(
+        base_target,
+        transition_cfg.crossfade_sec,
+        *segment_bounds,
+        *silence_caps,
+    )
+
+    if overlap < MIN_FADE_FLOOR_SEC:
+        return 0.0
+
+    return max(0.0, overlap)
 
 
 def smart_transition_decision(
@@ -219,41 +266,64 @@ def smart_transition_decision(
     video_path: Path,
     transition_cfg: TransitionConfig,
     silence_threshold_sec: float = 0.1,
+    silence_profiles: Optional[List[SilenceProfile]] = None,
 ) -> Dict[int, Dict[str, object]]:
     decisions: Dict[int, Dict[str, object]] = {}
+    analysis_window = max(silence_threshold_sec * 2.5, MIN_ANALYSIS_WINDOW_SEC)
+    min_silence = max(silence_threshold_sec, MIN_SILENCE_RUN_SEC)
 
-    for i, seg in enumerate(segments):
-        has_silence_start, has_silence_end = detect_silence_boundaries(
+    profiles = silence_profiles
+    if profiles is None:
+        profiles = collect_silence_profiles(
             ffmpeg_bin,
             video_path,
-            seg,
-            silence_threshold_sec,
+            segments,
+            analysis_window=analysis_window,
+            min_silence_sec=min_silence,
         )
+    else:
+        # Ensure segment objects carry the provided profiles for downstream fade logic.
+        for seg, profile in zip(segments, profiles):
+            seg.silence = profile
 
-        if i > 0:
+    if not profiles:
+        profiles = [seg.silence or SilenceProfile() for seg in segments]
+
+    if len(profiles) < len(segments):
+        profiles = list(profiles) + [SilenceProfile() for _ in range(len(segments) - len(profiles))]
+
+    for i, seg in enumerate(segments):
+        profile = profiles[i] if i < len(profiles) else seg.silence or SilenceProfile()
+        seg.silence = profile
+
+        if i == 0 or transition_cfg.crossfade_sec <= 0:
+            use_crossfade = False
+            overlap_ratio = 0.0
+            overlap_seconds = 0.0
+        else:
             prev_seg = segments[i - 1]
-            _, prev_has_silence_end = detect_silence_boundaries(
-                ffmpeg_bin,
-                video_path,
+            overlap_seconds = _calculate_overlap_seconds(
                 prev_seg,
-                silence_threshold_sec,
+                seg,
+                transition_cfg,
+                desired_ratio=1.0,
             )
 
-            if prev_has_silence_end or has_silence_start:
+            if overlap_seconds <= 0.0:
                 use_crossfade = False
-                overlap_ratio = 0.25
+                overlap_ratio = 0.0
             else:
+                overlap_ratio = overlap_seconds / transition_cfg.crossfade_sec
                 use_crossfade = True
-                overlap_ratio = 1.0
-        else:
-            use_crossfade = False
-            overlap_ratio = 1.0
 
         decisions[i] = {
             "use_crossfade": use_crossfade,
-            "overlap_ratio": overlap_ratio,
-            "has_silence_start": has_silence_start,
-            "has_silence_end": has_silence_end,
+            "overlap_ratio": min(overlap_ratio, 1.0),
+            "has_silence_start": profile.has_leading,
+            "has_silence_end": profile.has_trailing,
+            "leading_silence": profile.leading_seconds,
+            "trailing_silence": profile.trailing_seconds,
+            "overlap_seconds": overlap_seconds,
         }
 
     return decisions
@@ -287,17 +357,39 @@ def build_crossfade_chain(
         curr = segments[i]
         next_seg = segments[i + 1]
 
-        decision = smart_decisions.get(i + 1, {})
-        should_crossfade = transition_cfg.mode == "crossfade" or decision.get("use_crossfade", False)
-        overlap_ratio = decision.get("overlap_ratio", 1.0)
+        decision = smart_decisions.get(i + 1)
+        if transition_cfg.mode == "smart":
+            should_crossfade = bool(decision and decision.get("use_crossfade", False))
+            desired_ratio = decision.get("overlap_ratio", 1.0) if decision else 0.0
+            overlap_seconds = (
+                decision.get("overlap_seconds", 0.0) if decision else 0.0
+            )
+        else:
+            should_crossfade = True
+            desired_ratio = 1.0
+            overlap_seconds = 0.0
+
+        if overlap_seconds <= 0.0:
+            overlap_seconds = _calculate_overlap_seconds(
+                curr,
+                next_seg,
+                transition_cfg,
+                desired_ratio=desired_ratio,
+            )
+
+        if decision is not None:
+            decision["applied_overlap"] = overlap_seconds
+
+        if not should_crossfade or overlap_seconds <= MIN_FADE_FLOOR_SEC:
+            continue
 
         overlap = min(
-            transition_cfg.crossfade_sec * overlap_ratio,
+            overlap_seconds,
             curr.duration * transition_cfg.min_clip_ratio,
             next_seg.duration * transition_cfg.min_clip_ratio,
         )
 
-        if not should_crossfade or overlap <= 0.01:
+        if overlap <= MIN_FADE_FLOOR_SEC:
             continue
 
         prev_overlaps[i + 1] = overlap
@@ -424,12 +516,15 @@ def apply_loudness_matching(
 __all__ = [
     "TransitionConfig",
     "SegmentNode",
+    "SilenceProfile",
     "CrossfadeOverlay",
     "CrossfadePlan",
     "LoudnessCache",
     "build_segment_nodes",
     "build_audio_fades",
     "get_ffmpeg_curve",
+    "inspect_segment_edges",
+    "collect_silence_profiles",
     "detect_silence_boundaries",
     "smart_transition_decision",
     "build_crossfade_chain",

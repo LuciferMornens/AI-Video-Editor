@@ -14,6 +14,7 @@ from .config import PipelineConfig
 from .llm import LLMClient, build_llm_client
 from .logging_utils import configure_run_logger, log_blob
 from .transcription import build_transcriber
+from .transition_plan import load_transcript_words, write_transition_plan
 from .types import CutSpan, PipelineArtifacts, TranscriptBundle
 
 LOGGER = logging.getLogger(__name__)
@@ -559,6 +560,7 @@ class PipelineOrchestrator:
         if render:
             run_logger.info("Rendering output video …")
             rendered_path = paths["artifacts"] / f"{video_path.stem}_cut.mp4"
+            transition_debug: List[Dict[str, object]] = []
             media.render_video_with_cuts(
                 staged_video,
                 keep_segments,
@@ -579,8 +581,20 @@ class PipelineOrchestrator:
                 audio_loudness_target=self.config.loudness_target_lufs,
                 audio_loudness_lra=self.config.audio_loudness_norm_lra,
                 audio_loudness_true_peak=self.config.audio_loudness_norm_true_peak,
+                transition_debug=transition_debug,
             )
             run_logger.info("Rendered video → %s", rendered_path)
+
+            if transition_debug:
+                transcript_words = load_transcript_words(transcript_path)
+                plan_path = paths["artifacts"] / "transition_plan.json"
+                write_transition_plan(
+                    plan_path,
+                    transition_debug,
+                    transcript_words,
+                    mode=self.config.audio_transition_mode,
+                )
+                run_logger.debug("Stored transition plan at %s", plan_path)
 
             loudness_metrics = media.measure_audio_loudness(rendered_path)
             integrated = loudness_metrics.get("integrated_lufs", float("nan"))

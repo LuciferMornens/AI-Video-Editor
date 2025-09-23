@@ -14,8 +14,3 @@ Check today's date as a first thing you do via bash.
 The goal is to get the most accurate data while writing the best production-ready code.
 
 ---
-
-## Memory Bank Reminder
-- The `memory_bank/` folder now holds project context (brief, product context, active context, system patterns, tech context, progress, instructions).
-- Read those Markdown files at the start of every session—they are the only persistent state between resets.
-- Update them whenever major decisions, patterns, or next steps change so future runs inherit accurate context.

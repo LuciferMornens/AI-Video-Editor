@@ -14,9 +14,11 @@ from .audio_transitions import (
     build_audio_fades,
     build_crossfade_chain,
     build_segment_nodes,
+    collect_silence_profiles,
     concat_tracks,
     get_ffmpeg_curve,
     smart_transition_decision,
+    SilenceProfile,
 )
 from .types import CutSpan
 
@@ -98,6 +100,7 @@ def render_video_with_cuts(
     audio_loudness_target: float = -16.0,
     audio_loudness_lra: float = 7.0,
     audio_loudness_true_peak: float = -1.5,
+    transition_debug: Optional[List[Dict[str, object]]] = None,
 ) -> Path:
     if not keep_segments:
         raise ValueError("keep_segments is empty; refusing to render an empty video")
@@ -113,25 +116,36 @@ def render_video_with_cuts(
 
     segments = build_segment_nodes(keep_segments)
 
+    silence_profiles = collect_silence_profiles(FFMPEG_BIN, video_path, segments)
+
     cache_path = output_path.parent / f"{video_path.stem}_loudness.json"
     loudness_cache = LoudnessCache(cache_path if transition_cfg.loudness_match else None)
     apply_loudness_matching(FFMPEG_BIN, segments, video_path, transition_cfg, loudness_cache)
 
     filter_parts: List[str] = []
 
-    smart_decisions = None
+    smart_decisions: Optional[Dict[int, Dict[str, object]]] = None
     if transition_cfg.mode == "smart":
         smart_decisions = smart_transition_decision(
             FFMPEG_BIN,
             segments,
             video_path,
             transition_cfg,
+            silence_profiles=silence_profiles,
         )
 
     crossfade_plan = build_crossfade_chain(segments, transition_cfg, smart_decisions)
 
     overlay_sources: Dict[int, Optional[str]] = {i: None for i in range(len(segments))}
     base_audio_labels: List[str] = []
+
+    overlay_lookup: Dict[int, Dict[str, float]] = {
+        overlay.segment_index: {
+            "overlap": overlay.overlap,
+            "start_time": overlay.start_time,
+        }
+        for overlay in crossfade_plan.overlays
+    }
 
     for i, seg in enumerate(segments):
         is_first = i == 0
@@ -192,6 +206,31 @@ def render_video_with_cuts(
             filter_parts.append(f"[{base_source_label}]anull[{base_label}]")
 
         base_audio_labels.append(base_label)
+
+        if transition_debug is not None:
+            profile = seg.silence or SilenceProfile()
+            record: Dict[str, object] = {
+                "mode": transition_cfg.mode,
+                "index": seg.idx,
+                "start": seg.start,
+                "end": seg.end,
+                "duration": seg.duration,
+                "fade_in": fade_in,
+                "fade_out": fade_out,
+                "prev_overlap": prev_overlap,
+                "next_overlap": next_overlap,
+                "gain_db": seg.gain_db,
+                "silence": {
+                    "leading_seconds": profile.leading_seconds,
+                    "trailing_seconds": profile.trailing_seconds,
+                    "has_leading": profile.has_leading,
+                    "has_trailing": profile.has_trailing,
+                },
+                "overlay_source": overlay_lookup.get(i),
+            }
+            if smart_decisions:
+                record["smart_decision"] = smart_decisions.get(i)
+            transition_debug.append(record)
 
     concat_filters, video_output_label, base_audio_label = concat_tracks(segments, base_audio_labels)
     filter_parts.extend(concat_filters)

@@ -48,6 +48,13 @@ def test_crossfade_plan_records_overlays_and_overlaps():
         _make_segment(1, 1.0, 2.0),
         _make_segment(2, 2.0, 2.04),
     ]
+    for seg in segments:
+        seg.silence = transitions.SilenceProfile(
+            leading_seconds=0.2,
+            trailing_seconds=0.2,
+            has_leading=True,
+            has_trailing=True,
+        )
 
     plan = transitions.build_crossfade_chain(segments, cfg)
 
@@ -124,6 +131,13 @@ def test_crossfade_minimum_overlap_enforced():
         _make_segment(0, 0.0, 0.5),
         _make_segment(1, 0.5, 1.0),
     ]
+    for seg in segments:
+        seg.silence = transitions.SilenceProfile(
+            leading_seconds=0.2,
+            trailing_seconds=0.2,
+            has_leading=True,
+            has_trailing=True,
+        )
 
     plan = transitions.build_crossfade_chain(segments, cfg)
     assert not plan.overlays
@@ -137,6 +151,12 @@ def test_crossfade_base_stream_has_no_fade_in_with_prev_overlap():
         min_clip_ratio=0.5,
     )
     segment = _make_segment(1, 1.0, 2.0)
+    segment.silence = transitions.SilenceProfile(
+        leading_seconds=0.2,
+        trailing_seconds=0.2,
+        has_leading=True,
+        has_trailing=True,
+    )
 
     fade_in, fade_out = transitions.build_audio_fades(
         segment,
@@ -171,6 +191,133 @@ def test_detect_silence_boundaries_flags_trailing_start(monkeypatch: pytest.Monk
     assert calls == ["start", "end"]
 
 
+def test_inspect_segment_edges_parses_edge_silence(monkeypatch: pytest.MonkeyPatch):
+    issued: List[tuple[float, float]] = []
+
+    def fake_run(cmd, capture_output=True, text=True, check=False):
+        start_idx = cmd.index("-ss") + 1
+        to_idx = cmd.index("-to") + 1
+        start = float(cmd[start_idx])
+        end = float(cmd[to_idx])
+        window = end - start
+        issued.append((start, end))
+        if start < 0.5:
+            stderr = "silence_start: 0.00\nsilence_end: 0.08 | silence_duration: 0.08\n"
+        else:
+            # Simulate silence beginning 50ms before the clip ends.
+            offset = max(window - 0.05, 0.0)
+            stderr = f"silence_start: {offset:.2f}\n"
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr=stderr)
+
+    monkeypatch.setattr(transitions.subprocess, "run", fake_run)
+
+    segment = _make_segment(0, 0.0, 1.0)
+    profile = transitions.inspect_segment_edges("ffmpeg", Path("video.mp4"), segment, analysis_window=0.25)
+
+    assert issued and len(issued) == 2
+    assert profile.leading_seconds == pytest.approx(0.08, abs=1e-3)
+    assert profile.trailing_seconds == pytest.approx(0.05, abs=1e-3)
+    assert profile.has_leading is True
+    assert profile.has_trailing is True
+
+
+def test_fade_mode_shortens_tail_when_no_silence():
+    cfg = transitions.TransitionConfig(mode="fade", fade_default_sec=0.12, min_clip_ratio=0.2)
+    segment = _make_segment(0, 0.0, 2.0)
+    segment.silence = transitions.SilenceProfile(leading_seconds=0.0, trailing_seconds=0.0)
+
+    fade_in, fade_out = transitions.build_audio_fades(segment, cfg, is_first=True, is_last=False)
+
+    assert fade_in == pytest.approx(max(transitions.SILENCE_OVERLAP_PAD_SEC, transitions.MIN_FADE_FLOOR_SEC), abs=1e-6)
+    assert fade_out == pytest.approx(max(transitions.SILENCE_OVERLAP_PAD_SEC, transitions.MIN_FADE_FLOOR_SEC), abs=1e-6)
+
+
+def test_smart_transition_skips_crossfade_without_quiet():
+    cfg = transitions.TransitionConfig(mode="smart", crossfade_sec=0.18, fade_default_sec=0.12, min_clip_ratio=0.2)
+    segments = [_make_segment(0, 0.0, 1.0), _make_segment(1, 1.0, 2.0)]
+    profiles = [
+        transitions.SilenceProfile(leading_seconds=0.0, trailing_seconds=0.0),
+        transitions.SilenceProfile(leading_seconds=0.0, trailing_seconds=0.0),
+    ]
+
+    decisions = transitions.smart_transition_decision(
+        "ffmpeg",
+        segments,
+        Path("video.mp4"),
+        cfg,
+        silence_profiles=profiles,
+    )
+
+    assert decisions[1]["use_crossfade"] is False
+    assert decisions[1]["overlap_ratio"] == pytest.approx(0.0)
+
+
+def test_smart_transition_scales_overlap_with_available_quiet():
+    cfg = transitions.TransitionConfig(mode="smart", crossfade_sec=0.18, fade_default_sec=0.12, min_clip_ratio=0.2)
+    segments = [_make_segment(0, 0.0, 1.0), _make_segment(1, 1.0, 2.0)]
+    profiles = [
+        transitions.SilenceProfile(leading_seconds=0.0, trailing_seconds=0.12),
+        transitions.SilenceProfile(leading_seconds=0.08, trailing_seconds=0.0),
+    ]
+
+    decisions = transitions.smart_transition_decision(
+        "ffmpeg",
+        segments,
+        Path("video.mp4"),
+        cfg,
+        silence_profiles=profiles,
+    )
+
+    assert decisions[1]["use_crossfade"] is True
+    assert decisions[1]["overlap_ratio"] == pytest.approx(0.12 / 0.18, rel=0.05)
+
+
+def test_render_video_with_cuts_collects_transition_debug(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    def fake_collect(
+        ffmpeg_bin: str,
+        video_path: Path,
+        segments: List[transitions.SegmentNode],
+        *_args,
+        **_kwargs,
+    ) -> List[transitions.SilenceProfile]:
+        profiles = []
+        for seg in segments:
+            profile = transitions.SilenceProfile(
+                leading_seconds=0.15,
+                trailing_seconds=0.15,
+                has_leading=True,
+                has_trailing=True,
+            )
+            seg.silence = profile
+            profiles.append(profile)
+        return profiles
+
+    monkeypatch.setattr(media, "collect_silence_profiles", fake_collect)
+
+    def fake_run(cmd: List[str], check: bool = False, **_: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(media.subprocess, "run", fake_run)
+
+    input_video = tmp_path / "input.mp4"
+    input_video.write_bytes(b"0")
+    output_video = tmp_path / "out.mp4"
+
+    debug_records: List[dict] = []
+    media.render_video_with_cuts(
+        input_video,
+        [(0.0, 1.0), (1.0, 2.0)],
+        output_video,
+        transition_mode="fade",
+        transition_debug=debug_records,
+    )
+
+    assert len(debug_records) == 2
+    assert debug_records[0]["mode"] == "fade"
+    assert "fade_in" in debug_records[0]
+    assert debug_records[0]["silence"]["trailing_seconds"] == pytest.approx(0.15, abs=1e-6)
+
+
 def test_crossfade_overlay_branch_avoids_double_fade(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     captured_cmds: List[List[str]] = []
 
@@ -179,6 +326,21 @@ def test_crossfade_overlay_branch_avoids_double_fade(monkeypatch: pytest.MonkeyP
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(media.subprocess, "run", fake_run)
+
+    def fake_collect(ffmpeg_bin: str, video_path: Path, segments: List[transitions.SegmentNode], *_args, **_kwargs):
+        profiles = []
+        for seg in segments:
+            profile = transitions.SilenceProfile(
+                leading_seconds=0.2,
+                trailing_seconds=0.2,
+                has_leading=True,
+                has_trailing=True,
+            )
+            seg.silence = profile
+            profiles.append(profile)
+        return profiles
+
+    monkeypatch.setattr(media, "collect_silence_profiles", fake_collect)
 
     input_video = tmp_path / "input.mp4"
     output_video = tmp_path / "out.mp4"

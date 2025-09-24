@@ -167,13 +167,13 @@ class OpenAILLMClient(LLMClient):
             candidate_text = "\n".join(candidate_lines)
 
         system_prompt = (
-            "You are the redundancy editor for a finished voice track. "
-            "Your only job is to identify statements that repeat the same information and mark the extra occurrences for removal. "
-            "Keep the strongest or most complete delivery of each idea and delete only the weaker duplicates. "
+            "You are the concision editor for a finished voice track. "
+            "Your only job is to identify redundant repeats and clearly boring detours that add no value. "
+            "Keep the strongest or most informative delivery of each idea, and keep any passage that remains engaging or informative. "
             "Do NOT rewrite sentences, tighten pacing, fix mistakes, trim filler, or adjust timing for any other reason. "
-            "If a passage is not a duplicate, you must leave it untouched. "
-            "When in doubt, keep the line. Only remove a span when you are at least 95% confident it repeats content already present. "
-            "If a duplicate is entangled with new details or nuances, keep the entire passage instead of trimming part of it. "
+            "If a passage is not redundant and not boring, you must leave it untouched. "
+            "When in doubt, keep the line. Only remove a span when you are at least 95% confident it is either redundant or genuinely boring with no useful information. "
+            "If a candidate spans new detail alongside repetition, keep the entire passage instead of trimming part of it. "
             "Always align removals to natural pauses or silence; never cut mid-thought."
         )
         if config.llm_additional_prompt:
@@ -213,12 +213,12 @@ class OpenAILLMClient(LLMClient):
             "Total runtime: {duration:.2f} seconds. Maintain at least {keep_ratio:.1f}% of the runtime.\n"
             "Focus strictly on duplicate content.\n"
             "Tasks:\n"
-            "1. Locate lines or spans that repeat information already delivered elsewhere. Keep the clearest or most complete delivery and mark the redundant repeats for removal.\n"
-            "2. Leave every non-duplicate line exactly as-is. Do NOT rewrite wording, fix tone, trim filler, or remove pauses unless they are part of a duplicate span.\n"
-            "3. For each removal, set reason='redundancy' and include a confidence score only when you are sure (>=0.95).\n"
+            "1. Locate spans that either (a) repeat information already delivered elsewhere, or (b) are genuinely boring detours that add no value for the viewer. Keep the clearest or most complete delivery and mark only the redundant or boring repeats for removal.\n"
+            "2. Leave every other line exactly as-is. Do NOT rewrite wording, fix tone, trim filler, or remove pauses unless they are part of a redundant or boring span.\n"
+            "3. For each removal, set reason to 'redundancy' or 'boring' and include a confidence score only when you are sure (>=0.95).\n"
             "4. Land removals on natural pauses or breaths; adjust start/end so you never cut mid-word.\n"
-            "5. If you cannot safely determine duplicates with >=0.95 confidence, return an empty removal list.\n"
-            "6. Optional clean_script: only supply it if you can reproduce the transcript with duplicates omitted and without rewriting any remaining text; otherwise return an empty string.\n"
+            "5. If you cannot safely determine redundancy or boring content with >=0.95 confidence, return an empty removal list.\n"
+            "6. Optional clean_script: only supply it if you can reproduce the transcript with the redundant/boring spans omitted and without rewriting any remaining text; otherwise return an empty string.\n"
             "{single_word_rule}\n"
             "- Stay within the removal budget; if cuts would exceed it, prefer to keep the weaker duplicate.\n"
             "- Any removal you suggest will be snapped to the nearest safe pause within ±{snap_window:.2f}s; if no safe boundary is found we will drop the suggestion.\n"

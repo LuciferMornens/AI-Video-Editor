@@ -31,6 +31,9 @@ class PipelineConfig(BaseModel):
     deepgram_smart_format: bool = True
     deepgram_punctuate: bool = True
     deepgram_filler_words: bool = True
+    deepgram_utterances: bool = True
+    deepgram_utt_split: float | None = 0.8
+    deepgram_utterance_window_min_duration: float = 1.0
     filler_words: List[str] = Field(
         default_factory=lambda: [
             "um",
@@ -146,6 +149,18 @@ class PipelineConfig(BaseModel):
             kwargs["deepgram_punctuate"] = env_val.lower() in {"1", "true", "yes", "on"}
         if env_val := getenv("GLING_DEEPGRAM_FILLER_WORDS"):
             kwargs["deepgram_filler_words"] = env_val.lower() in {"1", "true", "yes", "on"}
+        if env_val := getenv("GLING_DEEPGRAM_UTTERANCES"):
+            kwargs["deepgram_utterances"] = env_val.lower() in {"1", "true", "yes", "on"}
+        if env_val := getenv("GLING_DEEPGRAM_UTT_SPLIT"):
+            try:
+                kwargs["deepgram_utt_split"] = float(env_val)
+            except ValueError:
+                pass
+        if env_val := getenv("GLING_DEEPGRAM_UTTERANCE_WINDOW_MIN_DURATION"):
+            try:
+                kwargs["deepgram_utterance_window_min_duration"] = float(env_val)
+            except ValueError:
+                pass
         if env_val := getenv("GLING_LLM_PROVIDER"):
             kwargs["llm_provider"] = env_val
         if env_val := getenv("GLING_LLM_MODEL"):

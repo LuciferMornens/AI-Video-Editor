@@ -81,3 +81,7 @@
 - Silence the pydantic Config warning by migrating remaining models to `ConfigDict` for warning-free test runs.
 - If external callers need preset lists, consider a `/api/v1/options/transitions` endpoint returning supported audio modes.
 - Monitor future changes for additional artifacts to keep `SUPPORTED_ARTIFACTS` in sync between CLI and API surfaces.
+
+## Deepgram Utterance Windows (24 Sep 2025, 14:15 CET)
+- Added `GLING_DEEPGRAM_UTTERANCES`, `GLING_DEEPGRAM_UTT_SPLIT`, and `GLING_DEEPGRAM_UTTERANCE_WINDOW_MIN_DURATION` knobs so we can tune Deepgram's utterance segmentation without code changes; defaults mirror Deepgram's 0.8 s silence split.
+- The transcription bundle now stores each Deepgram `utterance_id` and the pipeline feeds those spans into LLM candidate windows, giving GPT pause-aligned anchors instead of heuristic-only slices. Logged tests: `python3.10 -m pytest` (43 passed, 1 expected warning).

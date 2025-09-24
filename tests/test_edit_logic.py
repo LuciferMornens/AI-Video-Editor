@@ -54,6 +54,42 @@ def test_detect_redundant_take_candidates_flags_high_similarity():
     assert candidate.end == segments[1].end
 
 
+def test_build_utterance_windows_returns_deduped_segments():
+    segments = [
+        TranscriptSegment(
+            start=0.0,
+            end=2.5,
+            text="Intro line",
+            words=[],
+            utterance_id="utt-1",
+        ),
+        TranscriptSegment(
+            start=2.5,
+            end=4.0,
+            text="Quick aside",
+            words=[],
+            utterance_id="utt-2",
+        ),
+        TranscriptSegment(
+            start=2.5,
+            end=4.0,
+            text="Duplicate",
+            words=[],
+            utterance_id="utt-2",
+        ),
+    ]
+    bundle = _bundle_from_segments(*segments)
+
+    windows = edit_logic.build_utterance_windows(bundle, min_duration=1.0)
+
+    assert len(windows) == 2
+    assert windows[0].start == pytest.approx(0.0)
+    assert windows[0].end == pytest.approx(2.5)
+    assert windows[0].reason == "utterance"
+    assert windows[1].start == pytest.approx(2.5)
+    assert windows[1].end == pytest.approx(4.0)
+
+
 def test_detect_rambling_candidates_flags_low_density():
     config = PipelineConfig(rambling_min_duration=5.0, rambling_unique_token_ratio=0.75)
     dense_segment = TranscriptSegment(

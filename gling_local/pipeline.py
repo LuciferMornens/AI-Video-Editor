@@ -337,6 +337,7 @@ def transcript_to_json(transcript: TranscriptBundle) -> Dict[str, object]:
                 "end": segment.end,
                 "text": segment.text,
                 "speaker": segment.speaker,
+                "utterance_id": segment.utterance_id,
                 "words": [
                     {
                         "start": word.start,
@@ -516,6 +517,18 @@ class PipelineOrchestrator:
                 sum(c.duration for c in branding_candidates),
             )
             llm_candidate_cuts.extend(branding_candidates)
+
+        utterance_windows = edit_logic.build_utterance_windows(
+            llm_transcript,
+            self.config.deepgram_utterance_window_min_duration,
+        )
+        if utterance_windows:
+            run_logger.debug(
+                "Utterance candidate windows=%d total=%.2fs",
+                len(utterance_windows),
+                sum(c.duration for c in utterance_windows),
+            )
+            llm_candidate_cuts.extend(utterance_windows)
 
         if llm_candidate_cuts:
             run_logger.debug(

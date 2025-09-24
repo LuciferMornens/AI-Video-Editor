@@ -43,7 +43,9 @@
   1. **Staging** – copies source video under `runs/<run-id>/input/` and creates per-run directories.
   2. **Extraction** – `media.extract_audio` demuxes WAV, storing under `audio/`.
   3. **Transcription** – delegates to provider selected in `PipelineConfig` (default `faster_whisper`); persists JSON + human-readable transcripts.
+     Deepgram runs now request `utterances` with a configurable `utt_split`, and we persist each `utterance_id` so downstream heuristics can treat utterances as atomic windows.
   4. **Heuristic Cuts** – `edit_logic` derives filler/pause cuts, merges spans, and prepares metrics.
+     If Deepgram utterances are present, we also emit per-utterance candidate windows that feed the LLM redundancy pass.
   5. **LLM Refinement (optional)** – `llm` module refines cuts and produces cleaned scripts/titles/b-roll suggestions depending on config switches.
   6. **Render Prep** – computes keep segments, allocates artifact paths, and primes audio transition debug collectors.
   7. **Rendering** – `media.render_video_with_cuts` renders video with transition overrides, feeding `transition_debug` records.

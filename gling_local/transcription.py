@@ -118,12 +118,14 @@ class DeepgramNovaProvider(TranscriptionProvider):
             "model": self.config.deepgram_model,
             "smart_format": self.config.deepgram_smart_format,
             "filler_words": self.config.deepgram_filler_words,
-            "utterances": True,
+            "utterances": self.config.deepgram_utterances,
         }
         if not self.config.deepgram_smart_format:
             kwargs["punctuate"] = self.config.deepgram_punctuate
         if language:
             kwargs["language"] = language
+        if self.config.deepgram_utterances and self.config.deepgram_utt_split:
+            kwargs["utt_split"] = self.config.deepgram_utt_split
         return self._options_factory(**kwargs)
 
     def transcribe(self, audio_path: Path, language: Optional[str] = None) -> TranscriptBundle:
@@ -148,7 +150,7 @@ class DeepgramNovaProvider(TranscriptionProvider):
                 detected_language = channel.detected_language
 
         if results and getattr(results, "utterances", None):
-            for utterance in results.utterances:
+            for idx, utterance in enumerate(results.utterances):
                 words: List[TranscriptWord] = []
                 for word in getattr(utterance, "words", []) or []:
                     text = word.word.strip()
@@ -161,14 +163,21 @@ class DeepgramNovaProvider(TranscriptionProvider):
                             text=text,
                             confidence=float(word.confidence) if word.confidence is not None else None,
                         )
-                    )
+                )
                 text = utterance.transcript.strip()
+                utterance_id = (
+                    getattr(utterance, "utterance_id", None)
+                    or getattr(utterance, "id", None)
+                    or f"dg-utt-{idx:04d}"
+                )
                 segments.append(
                     TranscriptSegment(
                         start=float(utterance.start),
                         end=float(utterance.end),
                         text=text,
                         words=words,
+                        speaker=getattr(utterance, "speaker", None),
+                        utterance_id=str(utterance_id) if utterance_id is not None else None,
                     )
                 )
 

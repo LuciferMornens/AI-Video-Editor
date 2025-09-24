@@ -217,6 +217,39 @@ def detect_redundant_take_candidates(
     return candidates
 
 
+def build_utterance_windows(
+    transcript: TranscriptBundle,
+    min_duration: float,
+) -> List[CutSpan]:
+    if not transcript.segments:
+        return []
+    if not any(segment.utterance_id for segment in transcript.segments):
+        return []
+
+    threshold = max(0.0, min_duration)
+    windows: List[CutSpan] = []
+    seen: Set[tuple[float, float]] = set()
+
+    for segment in transcript.segments:
+        duration = max(0.0, segment.end - segment.start)
+        if duration < threshold:
+            continue
+        key = (round(segment.start, 3), round(segment.end, 3))
+        if key in seen:
+            continue
+        windows.append(
+            CutSpan(
+                start=segment.start,
+                end=segment.end,
+                reason="utterance",
+                confidence=0.85,
+            )
+        )
+        seen.add(key)
+
+    return windows
+
+
 def detect_rambling_candidates(
     transcript: TranscriptBundle, config: PipelineConfig
 ) -> List[CutSpan]:
@@ -284,6 +317,7 @@ def remove_spans_from_transcript(
                 text=text,
                 words=filtered_words,
                 speaker=segment.speaker,
+                utterance_id=segment.utterance_id,
             )
         )
 
@@ -629,6 +663,7 @@ __all__ = [
     "detect_pause_cuts",
     "merge_cuts",
     "detect_redundant_take_candidates",
+    "build_utterance_windows",
     "detect_rambling_candidates",
     "remove_spans_from_transcript",
     "refine_filler_cuts_with_audio",

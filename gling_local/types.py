@@ -20,6 +20,7 @@ class TranscriptSegment:
     text: str
     words: List[TranscriptWord] = field(default_factory=list)
     speaker: Optional[str] = None
+    utterance_id: Optional[str] = None
 
 
 @dataclass(slots=True)

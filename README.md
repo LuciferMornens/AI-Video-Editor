@@ -36,6 +36,9 @@ export GLING_DEEPGRAM_MODEL=nova-3                   # pick nova-2, nova-3, or d
 export GLING_DEEPGRAM_SMART_FORMAT=true              # auto casing + punctuation
 export GLING_DEEPGRAM_PUNCTUATE=true                 # only used when smart_format=false
 export GLING_DEEPGRAM_FILLER_WORDS=true              # surface "uh/um" tokens for heuristics
+export GLING_DEEPGRAM_UTTERANCES=true                # request Deepgram utterance segmentation
+export GLING_DEEPGRAM_UTT_SPLIT=0.8                  # silence (s) that defines a new utterance
+export GLING_DEEPGRAM_UTTERANCE_WINDOW_MIN_DURATION=1.0  # minimum utterance length passed to LLM
 export GLING_WHISPER_MODEL=medium                    # still used if you switch back to faster_whisper
 export OPENAI_API_KEY=sk-...                         # if using OpenAI LLMs
 export GLING_LLM_PROVIDER=openai                   # enable GPT-5 editing

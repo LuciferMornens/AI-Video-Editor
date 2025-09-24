@@ -26,6 +26,7 @@ class StubPipelineOrchestrator:
         suggest_broll: bool = True,
         run_id: Optional[str] = None,
         audio_transition_mode: Optional[str] = None,
+        llm_refine: Optional[bool] = None,
     ) -> PipelineArtifacts:
         if self.fail_on and self.fail_on in video_path.name:
             raise RuntimeError("forced failure")
@@ -79,14 +80,20 @@ class StubPipelineOrchestrator:
             render_path = artifact_dir / f"{video_path.stem}_cut.mp4"
             render_path.write_bytes(b"render")
 
+        effective_llm = self.config.llm_cut_refine if llm_refine is None else bool(llm_refine)
+
         config_snapshot = self.config.model_dump(mode="json")
         config_snapshot["audio_transition_mode"] = audio_transition_mode or self.config.audio_transition_mode
+        config_snapshot["llm_cut_refine_effective"] = effective_llm
 
         metadata = {
             "run_id": assigned,
             "config": config_snapshot,
             "keep_segments": [],
-            "cuts": {"final_count": 0},
+            "cuts": {
+                "final_count": 0,
+                "llm": {"engaged": False, "configured": effective_llm},
+            },
             "artifacts": {
                 "log_path": str(log_path),
                 "clean_script_path": str(clean_script_path),

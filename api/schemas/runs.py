@@ -87,6 +87,7 @@ class RunOptionsModel(BaseModel):
         default=None,
         description="Audio transition policy applied during render (fade, crossfade, smart).",
     )
+    llm_refine: bool = True
 
     model_config = ConfigDict(extra="forbid")
 
@@ -99,6 +100,7 @@ class RunOptionsModel(BaseModel):
             suggest_broll=record.options.suggest_broll,
             video_path=_safe_path(record.options.video_path, working_dir),
             transition_mode=record.options.transition_mode,
+            llm_refine=record.options.llm_refine,
         )
 
 
@@ -115,6 +117,10 @@ class RunSubmissionRequest(BaseModel):
     transition_mode: Optional[str] = Field(
         default=None,
         description="Override audio transition policy for this run (fade, crossfade, or smart).",
+    )
+    llm_refine: Optional[bool] = Field(
+        default=None,
+        description="Set to false to skip LLM cut refinement and keep heuristic cuts only.",
     )
 
     model_config = ConfigDict(json_schema_extra={"required": ["video_path"]})

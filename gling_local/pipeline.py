@@ -368,12 +368,14 @@ class PipelineOrchestrator:
         suggest_broll: bool = True,
         run_id: Optional[str] = None,
         audio_transition_mode: Optional[str] = None,
+        llm_refine: Optional[bool] = None,
     ) -> PipelineArtifacts:
         effective_run_id = _normalize_run_id(run_id)
         base_dir = self.config.working_dir / effective_run_id
         if run_id is not None and base_dir.exists() and any(base_dir.iterdir()):
             raise FileExistsError(f"Run directory already exists: {base_dir}")
         transition_mode = audio_transition_mode or self.config.audio_transition_mode
+        llm_enabled = self.config.llm_cut_refine if llm_refine is None else bool(llm_refine)
         paths = {
             "input": base_dir / "input",
             "audio": base_dir / "audio",
@@ -439,7 +441,22 @@ class PipelineOrchestrator:
 
         run_logger.info("Computing heuristic cut list …")
         filler_cuts = edit_logic.detect_filler_cuts(transcript, self.config)
+        if filler_cuts and self.config.filler_waveform_expand:
+            filler_cuts = edit_logic.refine_filler_cuts_with_audio(
+                transcript,
+                audio_path,
+                filler_cuts,
+                self.config,
+                logger=run_logger,
+            )
         pause_cuts = edit_logic.detect_pause_cuts(transcript, self.config)
+        if pause_cuts and self.config.pause_waveform_validate:
+            pause_cuts = edit_logic.refine_pause_cuts_with_audio(
+                audio_path,
+                pause_cuts,
+                self.config,
+                logger=run_logger,
+            )
         run_logger.debug(
             "Filler cuts=%d total=%.2fs", len(filler_cuts), sum(c.duration for c in filler_cuts)
         )
@@ -447,6 +464,13 @@ class PipelineOrchestrator:
             "Pause cuts=%d total=%.2fs", len(pause_cuts), sum(c.duration for c in pause_cuts)
         )
         heuristic_cuts = edit_logic.merge_cuts(filler_cuts, pause_cuts)
+        if self.config.min_keep_duration_sec > 0:
+            heuristic_cuts = edit_logic.filter_short_keep_cuts(
+                heuristic_cuts,
+                transcript.duration,
+                self.config.min_keep_duration_sec,
+                run_logger,
+            )
         forced_filler_cuts: List[CutSpan] = []
         for cut in heuristic_cuts:
             tokens = {token.strip() for token in cut.reason.split(",")}
@@ -459,7 +483,7 @@ class PipelineOrchestrator:
                 sum(c.duration for c in forced_filler_cuts),
             )
         llm_transcript = transcript
-        if forced_filler_cuts:
+        if llm_enabled and forced_filler_cuts:
             llm_transcript = edit_logic.remove_spans_from_transcript(transcript, forced_filler_cuts)
         llm_candidate_cuts: List[CutSpan] = [
             cut for cut in heuristic_cuts if cut not in forced_filler_cuts
@@ -515,7 +539,7 @@ class PipelineOrchestrator:
         llm_unique_sec = 0.0
         llm_metrics_data: Dict[str, object] = _llm_metrics_summary(llm_cuts, llm_overlap_sec, llm_unique_sec)
 
-        if self.config.llm_cut_refine and self.config.llm_provider != "none":
+        if llm_enabled and self.config.llm_provider != "none":
             try:
                 decision = self.llm.refine_cuts(llm_transcript, llm_candidate_cuts, self.config)
                 if decision.raw_prompt:
@@ -665,6 +689,7 @@ class PipelineOrchestrator:
 
         config_snapshot = self.config.model_dump(mode="json")
         config_snapshot["audio_transition_mode"] = transition_mode
+        config_snapshot["llm_cut_refine_effective"] = llm_enabled
 
         metadata: Dict[str, object] = {
             "run_id": effective_run_id,
@@ -685,6 +710,7 @@ class PipelineOrchestrator:
                     "count": len(llm_cuts),
                     "path": str(llm_cut_path) if llm_cut_path else None,
                     "engaged": used_llm,
+                    "configured": llm_enabled,
                     "overlap_seconds": llm_overlap_sec,
                     "unique_seconds": llm_unique_sec,
                 },

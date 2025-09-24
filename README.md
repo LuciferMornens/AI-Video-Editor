@@ -61,7 +61,7 @@ export PEXELS_API_KEY=your-key                     # optional b-roll
 ```bash
 python -m cli.glcli /path/to/video.mp4 --language en --smart
 ```
-Switch `--smart` for `--fade` or `--crossfade` to select the audio transition policy without touching environment variables. Outputs include transcript JSON, cut list, rendered video, a transition plan, and metadata under `runs/<run-id>/`.
+Switch `--smart` for `--fade` or `--crossfade` to select the audio transition policy without touching environment variables. Append `--no-llm` to skip GPT cut refinement and keep heuristic cuts only. Outputs include transcript JSON, cut list, rendered video, a transition plan, and metadata under `runs/<run-id>/`.
 AI rewrite + cut reasoning land in `artifacts/clean_script.txt`, `artifacts/llm_refine.json`, the run log, and `artifacts/transition_plan.json` chronicles the per-cut silence analysis.
 
 ### Run via API
@@ -82,7 +82,8 @@ The REST surface is versioned under `/api/v1`:
             "render": true,
             "generate_titles": true,
             "suggest_broll": false,
-            "transition_mode": "smart"
+            "transition_mode": "smart",
+            "llm_refine": true
           }'
   ```
   Response (`202 Accepted`) returns the run identifier, initial status, and hyperlinks.
@@ -91,12 +92,13 @@ The REST surface is versioned under `/api/v1`:
   ```bash
   curl -X POST http://localhost:8000/api/v1/runs \
        -H "Content-Type: application/json" \
-       -d '{
+           -d '{
              "video_path": "/Volumes/ExternalSSD/video-recordings/app.mp4",
              "render": true,
              "generate_titles": false,
              "suggest_broll": false,
-             "transition_mode": "fade"
+             "transition_mode": "fade",
+             "llm_refine": false
            }'
   ```
 

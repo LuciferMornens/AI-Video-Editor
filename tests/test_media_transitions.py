@@ -168,7 +168,7 @@ def test_crossfade_base_stream_has_no_fade_in_with_prev_overlap():
     )
 
     assert fade_in == pytest.approx(0.0, abs=1e-6)
-    assert fade_out == pytest.approx(0.18, abs=1e-6)
+    assert fade_out == pytest.approx(0.12, abs=1e-6)
 
 
 def test_detect_silence_boundaries_flags_trailing_start(monkeypatch: pytest.MonkeyPatch):

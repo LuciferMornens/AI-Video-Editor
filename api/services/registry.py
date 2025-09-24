@@ -40,6 +40,7 @@ class RunOptions:
     generate_titles: bool
     suggest_broll: bool
     transition_mode: Optional[str]
+    llm_refine: bool
 
 
 @dataclass(slots=True)
@@ -96,6 +97,7 @@ class RunRegistry:
         suggest_broll: bool = True,
         run_id: Optional[str] = None,
         transition_mode: Optional[str] = None,
+        llm_refine: Optional[bool] = None,
     ) -> RunRecord:
         resolved_video = video_path.expanduser().resolve()
         if not resolved_video.exists():
@@ -111,6 +113,7 @@ class RunRegistry:
             assigned_run_id = run_id or self._generate_run_id()
             if assigned_run_id in self._records:
                 raise ValueError(f"run_id already exists: {assigned_run_id}")
+            effective_llm = self._config.llm_cut_refine if llm_refine is None else bool(llm_refine)
             options = RunOptions(
                 video_path=resolved_video,
                 language=language,
@@ -118,6 +121,7 @@ class RunRegistry:
                 generate_titles=generate_titles,
                 suggest_broll=suggest_broll,
                 transition_mode=transition_mode or self._config.audio_transition_mode,
+                llm_refine=effective_llm,
             )
             record = RunRecord(
                 run_id=assigned_run_id,
@@ -145,6 +149,7 @@ class RunRegistry:
                 suggest_broll=record.options.suggest_broll,
                 run_id=record.run_id,
                 audio_transition_mode=record.options.transition_mode,
+                llm_refine=record.options.llm_refine,
             )
             await self._mark_succeeded(record, artifacts)
         except Exception as exc:  # pragma: no cover - defensive logging path
@@ -354,6 +359,14 @@ class RunRegistry:
         transcript_section = metadata.get("transcript") or {}
         transcript_path = run_dir / "transcripts" / "transcript.json"
         rendered_path = self._discover_rendered(run_dir)
+        cuts_section = metadata.get("cuts") or {}
+        llm_section = cuts_section.get("llm") or {}
+        llm_configured = llm_section.get("configured")
+        if llm_configured is None:
+            llm_configured = (metadata.get("config") or {}).get("llm_cut_refine_effective")
+        if llm_configured is None:
+            llm_configured = self._config.llm_cut_refine
+
         options = RunOptions(
             video_path=self._discover_input_video(run_dir),
             language=transcript_section.get("language"),
@@ -361,6 +374,7 @@ class RunRegistry:
             generate_titles=True,
             suggest_broll=True,
             transition_mode=(metadata.get("config") or {}).get("audio_transition_mode"),
+            llm_refine=bool(llm_configured),
         )
         record = RunRecord(
             run_id=run_id,

@@ -55,6 +55,16 @@ class PipelineConfig(BaseModel):
         ]
     )
     filler_padding_sec: float = 0.15
+    filler_waveform_expand: bool = True
+    filler_waveform_window_sec: float = 0.3
+    filler_waveform_min_silence_sec: float = 0.04
+    filler_waveform_max_extra_sec: float = 0.25
+    filler_waveform_threshold_db: float = -35.0
+    pause_waveform_validate: bool = True
+    pause_waveform_min_silence_sec: float = 0.06
+    pause_waveform_threshold_db: float = -35.0
+    pause_waveform_quiet_ratio: float = 0.85
+    min_keep_duration_sec: float = 0.75
     min_pause_duration_sec: float = 0.35
     max_pause_merge_gap_sec: float = 0.1
     remove_silence: bool = True
@@ -155,6 +165,26 @@ class PipelineConfig(BaseModel):
             kwargs["llm_window_slack_sec"] = float(env_val)
         if env_val := getenv("GLING_LLM_PAUSE_BOUNDARY_SEC"):
             kwargs["llm_pause_boundary_sec"] = float(env_val)
+        if env_val := getenv("GLING_FILLER_WAVEFORM_EXPAND"):
+            kwargs["filler_waveform_expand"] = env_val.lower() in {"1", "true", "yes", "on"}
+        if env_val := getenv("GLING_FILLER_WAVEFORM_WINDOW_SEC"):
+            kwargs["filler_waveform_window_sec"] = float(env_val)
+        if env_val := getenv("GLING_FILLER_WAVEFORM_MIN_SILENCE_SEC"):
+            kwargs["filler_waveform_min_silence_sec"] = float(env_val)
+        if env_val := getenv("GLING_FILLER_WAVEFORM_MAX_EXTRA_SEC"):
+            kwargs["filler_waveform_max_extra_sec"] = float(env_val)
+        if env_val := getenv("GLING_FILLER_WAVEFORM_THRESHOLD_DB"):
+            kwargs["filler_waveform_threshold_db"] = float(env_val)
+        if env_val := getenv("GLING_PAUSE_WAVEFORM_VALIDATE"):
+            kwargs["pause_waveform_validate"] = env_val.lower() in {"1", "true", "yes", "on"}
+        if env_val := getenv("GLING_PAUSE_WAVEFORM_MIN_SILENCE_SEC"):
+            kwargs["pause_waveform_min_silence_sec"] = float(env_val)
+        if env_val := getenv("GLING_PAUSE_WAVEFORM_THRESHOLD_DB"):
+            kwargs["pause_waveform_threshold_db"] = float(env_val)
+        if env_val := getenv("GLING_PAUSE_WAVEFORM_QUIET_RATIO"):
+            kwargs["pause_waveform_quiet_ratio"] = float(env_val)
+        if env_val := getenv("GLING_MIN_KEEP_DURATION_SEC"):
+            kwargs["min_keep_duration_sec"] = float(env_val)
         if env_val := getenv("GLING_SEMANTIC_REDUNDANCY_SIMILARITY"):
             kwargs["semantic_redundancy_similarity"] = float(env_val)
         if env_val := getenv("GLING_RAMBLING_MIN_DURATION"):

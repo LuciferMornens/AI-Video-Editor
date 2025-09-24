@@ -149,6 +149,11 @@ def build_audio_fades(
 
     max_fade = segment.duration * transition_cfg.min_clip_ratio
 
+    dynamic_cap = min(
+        transition_cfg.fade_default_sec,
+        max(0.015, segment.duration * 0.12),
+    )
+
     if transition_cfg.mode == "fade":
         max_allowed = segment.duration / 2.0
         base_fade = min(transition_cfg.fade_default_sec, max_fade, max_allowed)
@@ -169,6 +174,9 @@ def build_audio_fades(
             fade_out = min(transition_cfg.fade_default_sec, max_fade)
         else:
             fade_out = min(fade_out_target, max_fade)
+
+    fade_in = min(fade_in, dynamic_cap)
+    fade_out = min(fade_out, dynamic_cap)
 
     profile = segment.silence
     if profile:

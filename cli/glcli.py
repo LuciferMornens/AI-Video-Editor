@@ -15,6 +15,7 @@ from gling_local.pipeline import PipelineOrchestrator
 @click.option("--no-render", is_flag=True, help="Skip final video render, only export cut list.")
 @click.option("--no-titles", is_flag=True, help="Skip AI title suggestions.")
 @click.option("--no-broll", is_flag=True, help="Skip b-roll suggestions.")
+@click.option("--no-llm", is_flag=True, help="Disable LLM cut refinement (heuristics only).")
 @click.option("--working-dir", type=click.Path(path_type=Path), default=None, help="Override working directory.")
 @click.option(
     "--fade",
@@ -40,6 +41,7 @@ def main(
     no_render: bool,
     no_titles: bool,
     no_broll: bool,
+    no_llm: bool,
     working_dir: Path | None,
     transition_override: str | None,
 ) -> None:
@@ -55,6 +57,7 @@ def main(
         render=not no_render,
         generate_titles=not no_titles,
         suggest_broll=not no_broll,
+        llm_refine=False if no_llm else None,
     )
     summary = {
         "run_id": artifacts.run_id,

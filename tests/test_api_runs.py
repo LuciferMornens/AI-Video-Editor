@@ -51,6 +51,7 @@ def test_submit_run_and_retrieve_artifacts(api_client: Tuple[TestClient, RunRegi
     assert "self" in payload["links"]
 
     detail_json = _wait_for_status(client, run_id, "succeeded")
+    assert detail_json["options"]["llm_refine"] is True
     assert any(artifact["name"] == "transcript" for artifact in detail_json["artifacts"])
 
     artifacts_list = client.get(f"/api/v1/runs/{run_id}/artifacts")
@@ -71,6 +72,26 @@ def test_submit_run_and_retrieve_artifacts(api_client: Tuple[TestClient, RunRegi
     health_json = health.json()
     assert health_json["status"] == "ok"
     assert health_json["queue_depth"] == 0
+
+
+def test_submit_run_without_llm(api_client: Tuple[TestClient, RunRegistry], tmp_path: Path) -> None:
+    client, _ = api_client
+
+    video = tmp_path / "plain.mp4"
+    video.write_text("video")
+
+    response = client.post(
+        "/api/v1/runs",
+        json={
+            "video_path": str(video),
+            "llm_refine": False,
+        },
+    )
+    assert response.status_code == 202
+    run_id = response.json()["run_id"]
+
+    detail_json = _wait_for_status(client, run_id, "succeeded")
+    assert detail_json["options"]["llm_refine"] is False
 
 
 def test_submission_errors(api_client: Tuple[TestClient, RunRegistry], tmp_path: Path) -> None:

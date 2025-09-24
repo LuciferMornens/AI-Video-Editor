@@ -47,6 +47,7 @@ async def submit_run(
             suggest_broll=payload.suggest_broll,
             run_id=payload.run_id,
             transition_mode=payload.transition_mode,
+            llm_refine=payload.llm_refine,
         )
     except FileNotFoundError as exc:
         raise APIError(404, "video_not_found", str(exc)) from exc

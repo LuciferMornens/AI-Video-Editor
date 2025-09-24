@@ -24,18 +24,45 @@
 - Adjusted `_snap_llm_cuts` tests to cover the nearest-boundary behavior and confirmed the sharper snapping still generates valid JSON across the suite.
 - Full `python3.10 -m pytest` rerun remains green (35 passed, 1 known pydantic warning).
 
+## Waveform-Aware Filler Cleanup (00:40 CET)
+- Added waveform refinement knobs (`filler_waveform_*`) and a PCM analyzer so detected fillers expand to true silence boundaries using the extracted audio rather than trusting ASR timestamps.
+- Pipeline now reprocesses filler spans right after detection, logging the before/after windows so we can audit trims in `pipeline.log`.
+- New regression test synthesizes an overlong “um” and verifies the refined span trims the audible tail without touching the next word.
+- Full suite still passes (`python3.10 -m pytest`, 36 tests) with the expected pydantic warning.
+
+## Heuristic-Only Runs (00:55 CET)
+- Introduced per-run overrides for LLM cut refinement: CLI flag `--no-llm`, API payload field `llm_refine`, and internal run registry plumbing now let us skip GPT edits without changing config defaults.
+- `PipelineOrchestrator.run` exposes the same override so orchestration layers decide on a run-by-run basis; metadata records whether LLM was configured or engaged.
+
+## Pause Cut Validation (01:10 CET)
+- Added waveform validation for pause heuristics so we only drop stretches that are actually quiet; noisy gaps are now rejected before rendering.
+- The transition plan shrinks to fewer segments (no more phantom silence cuts), reducing the repeated fades that were warping the audio.
+- Tests cover the new validator and the API/CLI toggles keep passing (`python3.10 -m pytest`, 39 tests).
+
+## Adaptive Fades & Short-Keep Guard (01:20 CET)
+- Fades now scale with clip length so sub-second keeps get ~15–30 ms ramps instead of the old fixed 40 ms, keeping speech intact while still hiding splice clicks.
+- Any keep shorter than 0.75 s causes the adjacent heuristic removal to be dropped, preventing the pipeline from carving tiny islands of audio that sounded distorted.
+- Expanded the config/env knobs (`GLING_MIN_KEEP_DURATION_SEC`) and added regression coverage; full suite remains green (`python3.10 -m pytest`, 40 tests).
+
 ## Documentation & CLI/Request Updates
 - Augmented README API instructions with both the smart-mode template and a copy-ready fade-only curl example pointing at `/Volumes/ExternalSSD/video-recordings/app.mp4` with titles/b-roll disabled.
 
 ## Files Touched (chronological)
-1. `gling_local/pipeline.py` – transition-mode override, metadata snapshot updates.
-2. `api/services/registry.py` – transition validation, artifact exposure, disk refresh parity.
-3. `api/schemas/runs.py` – request/response schema updates and media type table expansion.
-4. `api/routes/runs.py` – wiring `transition_mode` into submission flow.
-5. `tests/_stubs.py` – stub orchestrator emits transition plan/QA artifacts and records mode.
-6. `tests/test_run_registry.py` – assertions for transition mode persistence and artifact availability.
-7. `README.md` – fade-only curl example and artifact list expansion.
+1. `gling_local/pipeline.py` – transition-mode override, metadata snapshot updates, LLM toggle, waveform pause validation, short-keep guard.
+2. `api/services/registry.py` – transition validation, artifact exposure, disk refresh parity, per-run `llm_refine` plumbing.
+3. `api/schemas/runs.py` – request/response schema updates, media type table expansion, `llm_refine` field.
+4. `api/routes/runs.py` – wiring `transition_mode` and `llm_refine` into submission flow.
+5. `tests/_stubs.py` – stub orchestrator emits transition plan/QA artifacts, records mode/LLM settings.
+6. `tests/test_run_registry.py` – assertions for transition mode persistence, LLM toggle, artifact availability.
+7. `README.md` – fade-only curl example, `llm_refine` payload docs, CLI flag call-out.
 8. `docs/memories_sep23_2350.md` – this log.
+9. `cli/glcli.py` – adds `--no-llm` flag passing through to the orchestrator.
+10. `tests/test_api_runs.py` – API coverage for the new `llm_refine` option.
+11. `gling_local/config.py` – filler/pause waveform knobs, min-keep setting, env wiring.
+12. `gling_local/edit_logic.py` – waveform refiners for fillers/pauses plus short-keep filtering helper.
+13. `gling_local/audio_transitions.py` – adaptive fade length tuning per segment duration.
+14. `tests/test_edit_logic.py` – regression tests for filler/pause refinement and keep filtering.
+15. `tests/test_media_transitions.py` – expectations updated for dynamic fades.
 
 ## Next Steps to Consider
 - Silence the pydantic Config warning by migrating remaining models to `ConfigDict` for warning-free test runs.

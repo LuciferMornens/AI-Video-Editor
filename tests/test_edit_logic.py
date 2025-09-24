@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import array
+import wave
+
+import pytest
+
 from gling_local import edit_logic
 from gling_local.config import PipelineConfig, ProtectedTerm
-from gling_local.types import TranscriptBundle, TranscriptSegment, TranscriptWord
+from gling_local.types import CutSpan, TranscriptBundle, TranscriptSegment, TranscriptWord
 
 
 def _bundle_from_segments(*segments: TranscriptSegment) -> TranscriptBundle:
@@ -99,3 +104,105 @@ def test_detect_protected_term_mispronunciations_flags_variant():
     assert cut.reason == "branding_mispronunciation:acme"
     assert cut.start < words[2].start
     assert cut.end > words[2].end
+
+
+def _write_pcm(path, samples, sample_rate=16000):
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(sample_rate)
+        handle.writeframes(samples.tobytes())
+
+
+def test_refine_filler_cuts_with_audio_extends_trailing_fillers(tmp_path):
+    sample_rate = 16000
+    samples = array.array("h")
+
+    def add_segment(amplitude: int, duration: float) -> None:
+        count = max(1, int(round(duration * sample_rate)))
+        samples.extend([amplitude] * count)
+
+    add_segment(0, 0.5)  # lead-in silence
+    add_segment(9000, 0.34)  # actual filler stretches beyond transcript end
+    add_segment(0, 0.16)  # pause before next word
+    add_segment(12000, 0.4)  # next spoken line
+
+    audio_path = tmp_path / "filler.wav"
+    _write_pcm(audio_path, samples, sample_rate)
+
+    words = [
+        TranscriptWord(start=0.0, end=0.5, text="intro"),
+        TranscriptWord(start=0.5, end=0.8, text="um"),
+        TranscriptWord(start=1.0, end=1.3, text="see"),
+    ]
+    segment = TranscriptSegment(start=0.0, end=1.5, text="intro um see", words=words)
+    bundle = _bundle_from_segments(segment)
+
+    cut = CutSpan(start=0.5, end=0.8, reason="filler:um")
+    config = PipelineConfig(
+        filler_waveform_expand=True,
+        filler_waveform_threshold_db=-40.0,
+        filler_waveform_min_silence_sec=0.02,
+        filler_waveform_max_extra_sec=0.3,
+        filler_waveform_window_sec=0.3,
+    )
+
+    refined = edit_logic.refine_filler_cuts_with_audio(
+        bundle,
+        audio_path,
+        [cut],
+        config,
+    )
+
+    assert len(refined) == 1
+    refined_cut = refined[0]
+    assert refined_cut.end == pytest.approx(0.84, abs=0.02)
+    assert refined_cut.end > cut.end
+    assert refined_cut.end <= 1.0
+
+
+def test_refine_pause_cuts_with_audio_filters_non_silence(tmp_path):
+    sample_rate = 16000
+    samples = array.array("h")
+
+    def add_segment(amplitude: int, duration: float) -> None:
+        count = max(1, int(round(duration * sample_rate)))
+        samples.extend([amplitude] * count)
+
+    add_segment(0, 0.3)  # silence
+    add_segment(9000, 0.4)  # spoken audio (should not be treated as pause)
+    add_segment(0, 0.5)  # genuine pause
+
+    audio_path = tmp_path / "pause.wav"
+    _write_pcm(audio_path, samples, sample_rate)
+
+    noisy_cut = CutSpan(start=0.3, end=0.6, reason="silence")
+    quiet_cut = CutSpan(start=0.7, end=1.0, reason="silence")
+
+    config = PipelineConfig(
+        pause_waveform_validate=True,
+        pause_waveform_min_silence_sec=0.05,
+        pause_waveform_threshold_db=-40.0,
+        pause_waveform_quiet_ratio=0.9,
+    )
+
+    refined = edit_logic.refine_pause_cuts_with_audio(
+        audio_path,
+        [noisy_cut, quiet_cut],
+        config,
+    )
+
+    assert len(refined) == 1
+    assert refined[0].start == pytest.approx(0.7, abs=0.02)
+    assert refined[0].end == pytest.approx(1.0, abs=0.02)
+
+
+def test_filter_short_keep_cuts_drops_boundary():
+    cuts = [
+        CutSpan(start=5.0, end=6.0, reason="silence"),
+        CutSpan(start=6.5, end=7.2, reason="silence"),
+        CutSpan(start=8.0, end=9.0, reason="silence"),
+    ]
+    filtered = edit_logic.filter_short_keep_cuts(cuts, total_duration=12.0, min_keep=0.8)
+    assert len(filtered) == 2
+    assert all(c.start >= 6.5 for c in filtered)

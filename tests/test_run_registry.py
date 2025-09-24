@@ -26,12 +26,31 @@ def test_submit_run_success(tmp_path: Path) -> None:
         assert finalized.work_dir and finalized.work_dir.exists()
         assert "transcript" in finalized.artifact_paths
         assert finalized.options.transition_mode == "smart"
+        assert finalized.options.llm_refine is True
         assert "transition_plan" in finalized.artifact_paths
         transcript_path = await registry.resolve_artifact(record.run_id, "transcript")
         assert transcript_path.exists()
         transition_plan_path = await registry.resolve_artifact(record.run_id, "transition_plan")
         assert transition_plan_path.exists()
         assert await registry.queue_depth() == 0
+
+    anyio.run(scenario)
+
+
+def test_submit_run_can_disable_llm(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        working_dir = tmp_path / "runs"
+        config = PipelineConfig(working_dir=working_dir)
+        orchestrator = StubPipelineOrchestrator(config)
+        registry = RunRegistry(orchestrator, config)
+
+        video_file = tmp_path / "plain.mp4"
+        video_file.write_text("src")
+
+        record = await registry.submit_run(video_file, llm_refine=False)
+        finalized = await registry.wait_for_completion(record.run_id)
+        assert finalized.status == RunStatus.SUCCEEDED
+        assert finalized.options.llm_refine is False
 
     anyio.run(scenario)
 

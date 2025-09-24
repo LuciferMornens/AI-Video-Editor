@@ -47,14 +47,21 @@ def detect_filler_cuts(transcript: TranscriptBundle, config: PipelineConfig) -> 
         if normalized not in fillers:
             continue
 
+        prev_word = words[idx - 1] if idx > 0 else None
+        next_word = words[idx + 1] if idx + 1 < len(words) else None
+        prev_norm = _normalize(prev_word.text) if prev_word else ""
+        next_norm = _normalize(next_word.text) if next_word else ""
+
         if normalized == "so":
-            prev_norm = _normalize(words[idx - 1].text) if idx > 0 else ""
-            next_norm = _normalize(words[idx + 1].text) if idx + 1 < len(words) else ""
+            next_gap = max(0.0, next_word.start - word.end) if next_word else 0.0
+            if next_norm in fillers and next_norm != "so" and next_gap <= max(padding * 2.0, 0.4):
+                # Defer to the following filler span, which will absorb this "so".
+                continue
             if next_norm not in neighbor_fillers and prev_norm not in neighbor_fillers and next_norm:
                 continue
 
-        prev_end = words[idx - 1].end if idx > 0 else 0.0
-        next_start = words[idx + 1].start if idx + 1 < len(words) else transcript.duration
+        prev_end = prev_word.end if prev_word else 0.0
+        next_start = next_word.start if next_word else transcript.duration
 
         gap_before = max(0.0, word.start - prev_end)
         gap_after = max(0.0, next_start - word.end)
@@ -63,9 +70,23 @@ def detect_filler_cuts(transcript: TranscriptBundle, config: PipelineConfig) -> 
 
         start = max(0.0, word.start - pre_pad)
         end = min(transcript.duration, word.end + post_pad)
+
+        reason_tokens: Set[str] = {f"filler:{normalized}"}
+
+        if normalized != "so" and prev_word and _normalize(prev_word.text) == "so":
+            gap = max(0.0, word.start - prev_word.end)
+            max_gap = max(padding * 2.0, 0.3)
+            if gap <= max_gap:
+                so_prev = words[idx - 2] if idx - 1 > 0 else None
+                so_prev_end = so_prev.end if so_prev else 0.0
+                so_gap_before = max(0.0, prev_word.start - so_prev_end)
+                so_pre_pad = min(padding, so_gap_before / 2.0) if so_gap_before else padding
+                start = min(start, max(0.0, prev_word.start - so_pre_pad))
+                reason_tokens.add("filler:so")
+
         if end <= start:
             continue
-        cuts.append(CutSpan(start=start, end=end, reason=f"filler:{normalized}"))
+        cuts.append(CutSpan(start=start, end=end, reason=",".join(sorted(reason_tokens))))
     return cuts
 
 
@@ -681,6 +702,9 @@ def filter_short_keep_cuts(
     if min_keep <= 0 or not cuts:
         return cuts
 
+    def _has_filler_reason(span: CutSpan) -> bool:
+        return any(token.strip().startswith("filler") for token in span.reason.split(","))
+
     sorted_cuts = merge_cuts(cuts)
     to_remove: Set[int] = set()
 
@@ -690,26 +714,63 @@ def filter_short_keep_cuts(
         keep_len = max(0.0, cut.start - prev_end)
         if keep_len > epsilon and keep_len + epsilon < min_keep:
             target = idx - 1 if idx > 0 else idx
+            prev_cut = sorted_cuts[idx - 1] if idx > 0 else None
+            prev_has_filler = _has_filler_reason(prev_cut) if prev_cut else False
+            current_has_filler = _has_filler_reason(cut)
+
+            if prev_cut and prev_has_filler and current_has_filler:
+                # Merge adjacent filler spans so both stay removed without
+                # reintroducing the short keep.
+                prev_cut.end = max(prev_cut.end, cut.end)
+                prev_cut.confidence = max(prev_cut.confidence, cut.confidence)
+                prev_reasons = set(token.strip() for token in prev_cut.reason.split(",") if token)
+                curr_reasons = set(token.strip() for token in cut.reason.split(",") if token)
+                prev_cut.reason = ",".join(sorted(prev_reasons | curr_reasons))
+                to_remove.add(idx)
+                if logger:
+                    logger.debug(
+                        "Merged filler cuts %d and %d (%.3f-%.3f)+(%.3f-%.3f) to eliminate %.3fs keep",
+                        idx - 1,
+                        idx,
+                        prev_cut.start,
+                        prev_cut.end,
+                        cut.start,
+                        cut.end,
+                        keep_len,
+                    )
+                prev_end = prev_cut.end
+                continue
+
+            if prev_cut:
+                if prev_has_filler and not current_has_filler:
+                    target = idx
+                elif current_has_filler and not prev_has_filler:
+                    target = idx - 1
+
             to_remove.add(target)
             if logger:
+                span = sorted_cuts[target]
                 logger.debug(
                     "Dropping cut %d (%.3f-%.3f) to eliminate %.3fs keep",
                     target,
-                    sorted_cuts[target].start,
-                    sorted_cuts[target].end,
+                    span.start,
+                    span.end,
                     keep_len,
                 )
         prev_end = cut.end
 
     tail_keep = max(0.0, total_duration - prev_end)
-    if tail_keep > epsilon and tail_keep + epsilon < min_keep:
-        to_remove.add(len(sorted_cuts) - 1)
+    if tail_keep > epsilon and tail_keep + epsilon < min_keep and sorted_cuts:
+        candidate_idx = len(sorted_cuts) - 1
+        while candidate_idx > 0 and _has_filler_reason(sorted_cuts[candidate_idx]):
+            candidate_idx -= 1
+        to_remove.add(candidate_idx)
         if logger:
-            last = sorted_cuts[-1]
+            span = sorted_cuts[candidate_idx]
             logger.debug(
                 "Dropping trailing cut (%.3f-%.3f) to eliminate %.3fs keep",
-                last.start,
-                last.end,
+                span.start,
+                span.end,
                 tail_keep,
             )
 

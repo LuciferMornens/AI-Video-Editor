@@ -244,6 +244,35 @@ def test_filter_short_keep_cuts_drops_boundary():
     assert all(c.start >= 6.5 for c in filtered)
 
 
+def test_filter_short_keep_cuts_preserves_filler_over_silence():
+    cuts = [
+        CutSpan(start=0.0, end=1.0, reason="silence"),
+        CutSpan(start=5.0, end=5.3, reason="filler:um"),
+        CutSpan(start=5.32, end=5.8, reason="silence"),
+        CutSpan(start=7.0, end=7.6, reason="silence"),
+    ]
+    filtered = edit_logic.filter_short_keep_cuts(cuts, total_duration=12.0, min_keep=0.5)
+
+    reasons = [cut.reason for cut in filtered]
+    assert any(reason.startswith("filler:um") for reason in reasons)
+    assert all(not (cut.start == 5.32 and cut.end == 5.8) for cut in filtered)
+
+
+def test_filter_short_keep_cuts_coalesces_adjacent_fillers():
+    cuts = [
+        CutSpan(start=5.0, end=5.25, reason="filler:um"),
+        CutSpan(start=5.32, end=5.55, reason="filler:uh"),
+    ]
+
+    filtered = edit_logic.filter_short_keep_cuts(cuts, total_duration=10.0, min_keep=0.4)
+
+    assert len(filtered) == 1
+    combined = filtered[0]
+    assert combined.start == pytest.approx(5.0)
+    assert combined.end == pytest.approx(5.55)
+    assert {token.strip() for token in combined.reason.split(",")} == {"filler:um", "filler:uh"}
+
+
 def test_detect_filler_cuts_preserves_structural_so():
     config = PipelineConfig(filler_padding_sec=0.1)
     words = [
@@ -272,3 +301,21 @@ def test_detect_filler_cuts_removes_filler_so_sequence():
 
     cuts = edit_logic.detect_filler_cuts(bundle, config)
     assert any("filler:so" in cut.reason for cut in cuts)
+
+
+def test_detect_filler_cuts_extends_structural_so_before_filler():
+    config = PipelineConfig(filler_words=["um", "uh"], filler_padding_sec=0.12)
+    words = [
+        TranscriptWord(start=0.0, end=0.25, text="So"),
+        TranscriptWord(start=0.27, end=0.6, text="um"),
+        TranscriptWord(start=0.65, end=1.0, text="continue"),
+    ]
+    segment = TranscriptSegment(start=0.0, end=1.0, text="So um continue", words=words)
+    bundle = _bundle_from_segments(segment)
+
+    cuts = edit_logic.detect_filler_cuts(bundle, config)
+    assert len(cuts) == 1
+    cut = cuts[0]
+    assert cut.start == pytest.approx(0.0, abs=1e-3)
+    assert cut.end >= 0.6
+    assert "filler:so" in cut.reason

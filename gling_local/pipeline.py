@@ -400,7 +400,13 @@ class PipelineOrchestrator:
         run_logger.debug("Original video staged at %s", staged_video)
 
         run_logger.info("Extracting audio …")
-        audio_path = media.extract_audio(staged_video, paths["audio"])
+        audio_path = media.extract_audio(
+            staged_video,
+            paths["audio"],
+            sample_rate=self.config.transcription_audio_sample_rate,
+            channels=self.config.transcription_audio_channels,
+            sample_format=self.config.transcription_audio_format,
+        )
         run_logger.info("Audio extracted → %s", audio_path)
 
         run_logger.info("Transcribing …")

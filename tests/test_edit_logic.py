@@ -206,3 +206,33 @@ def test_filter_short_keep_cuts_drops_boundary():
     filtered = edit_logic.filter_short_keep_cuts(cuts, total_duration=12.0, min_keep=0.8)
     assert len(filtered) == 2
     assert all(c.start >= 6.5 for c in filtered)
+
+
+def test_detect_filler_cuts_preserves_structural_so():
+    config = PipelineConfig(filler_padding_sec=0.1)
+    words = [
+        TranscriptWord(start=0.0, end=0.4, text="Privacy"),
+        TranscriptWord(start=0.4, end=0.6, text="issues"),
+        TranscriptWord(start=0.6, end=0.8, text="so"),
+        TranscriptWord(start=0.8, end=1.2, text="I"),
+        TranscriptWord(start=1.2, end=1.6, text="always"),
+    ]
+    segment = TranscriptSegment(start=0.0, end=1.6, text="Privacy issues so I always", words=words)
+    bundle = _bundle_from_segments(segment)
+
+    cuts = edit_logic.detect_filler_cuts(bundle, config)
+    assert all("so" not in cut.reason for cut in cuts)
+
+
+def test_detect_filler_cuts_removes_filler_so_sequence():
+    config = PipelineConfig(filler_padding_sec=0.1)
+    words = [
+        TranscriptWord(start=0.0, end=0.2, text="um"),
+        TranscriptWord(start=0.22, end=0.4, text="so"),
+        TranscriptWord(start=0.42, end=0.6, text="uh"),
+    ]
+    segment = TranscriptSegment(start=0.0, end=0.6, text="um so uh", words=words)
+    bundle = _bundle_from_segments(segment)
+
+    cuts = edit_logic.detect_filler_cuts(bundle, config)
+    assert any("filler:so" in cut.reason for cut in cuts)

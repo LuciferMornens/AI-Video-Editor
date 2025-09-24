@@ -40,10 +40,18 @@ def detect_filler_cuts(transcript: TranscriptBundle, config: PipelineConfig) -> 
     if not words:
         return cuts
 
+    neighbor_fillers = fillers | {"so"}
+
     for idx, word in enumerate(words):
         normalized = _normalize(word.text)
         if normalized not in fillers:
             continue
+
+        if normalized == "so":
+            prev_norm = _normalize(words[idx - 1].text) if idx > 0 else ""
+            next_norm = _normalize(words[idx + 1].text) if idx + 1 < len(words) else ""
+            if next_norm not in neighbor_fillers and prev_norm not in neighbor_fillers and next_norm:
+                continue
 
         prev_end = words[idx - 1].end if idx > 0 else 0.0
         next_start = words[idx + 1].start if idx + 1 < len(words) else transcript.duration

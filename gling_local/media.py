@@ -28,9 +28,17 @@ LOGGER = logging.getLogger(__name__)
 FFMPEG_BIN = "ffmpeg"
 
 
-def extract_audio(video_path: Path, target_dir: Path) -> Path:
+def extract_audio(
+    video_path: Path,
+    target_dir: Path,
+    *,
+    sample_rate: int = 32000,
+    channels: int = 1,
+    sample_format: str = "pcm_s16le",
+) -> Path:
     target_dir.mkdir(parents=True, exist_ok=True)
-    audio_path = target_dir / f"{video_path.stem}_16khz.wav"
+    suffix = f"{sample_rate}hz"
+    audio_path = target_dir / f"{video_path.stem}_{suffix}.wav"
     cmd = [
         FFMPEG_BIN,
         "-y",
@@ -38,11 +46,11 @@ def extract_audio(video_path: Path, target_dir: Path) -> Path:
         str(video_path),
         "-vn",
         "-acodec",
-        "pcm_s16le",
+        sample_format,
         "-ar",
-        "16000",
+        str(sample_rate),
         "-ac",
-        "1",
+        str(channels),
         str(audio_path),
     ]
     subprocess.run(cmd, check=True)

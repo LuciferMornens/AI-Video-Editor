@@ -44,6 +44,19 @@
 - Any keep shorter than 0.75 s causes the adjacent heuristic removal to be dropped, preventing the pipeline from carving tiny islands of audio that sounded distorted.
 - Expanded the config/env knobs (`GLING_MIN_KEEP_DURATION_SEC`) and added regression coverage; full suite remains green (`python3.10 -m pytest`, 40 tests).
 
+## Contextual "so" Handling (01:25 CET)
+- Updated filler detection so "so" only gets trimmed when it sits inside a filler cluster (e.g., "um so uh"). Structural uses like "So I always…" now stay in the transcript, eliminating the half-word artifacts.
+- Added regression coverage to lock in the behavior; full test suite remains green (`python3.10 -m pytest`, 42 tests).
+
+## Duplicate-Only LLM Prompts (01:30 CET)
+- Refocused the LLM system/user prompts so GPT only flags redundant or duplicate content. All rewriting, filler trimming, and tone adjustments are explicitly forbidden in the instructions now.
+- Clean script output is optional and must match the original wording minus duplicates, preventing unintended edits when the LLM is enabled.
+- Added 95% confidence requirement and a “no partial trims” rule so the assistant keeps borderline spans intact instead of shaving mid-sentence. (`python3.10 -m pytest`, 42 tests.)
+
+## Higher-Fidelity Deepgram Audio (01:35 CET)
+- Made the demux step configurable and bumped the default transcription WAV to 32 kHz mono PCM, so Deepgram gets cleaner input without the 16 kHz downsample artifacts.
+- New knobs: `GLING_TRANSCRIPTION_AUDIO_SAMPLE_RATE`, `GLING_TRANSCRIPTION_AUDIO_CHANNELS`, `GLING_TRANSCRIPTION_AUDIO_FORMAT`. (`tests/test_media_integration.py`).
+
 ## Documentation & CLI/Request Updates
 - Augmented README API instructions with both the smart-mode template and a copy-ready fade-only curl example pointing at `/Volumes/ExternalSSD/video-recordings/app.mp4` with titles/b-roll disabled.
 

@@ -64,6 +64,9 @@ class PipelineConfig(BaseModel):
     pause_waveform_min_silence_sec: float = 0.06
     pause_waveform_threshold_db: float = -35.0
     pause_waveform_quiet_ratio: float = 0.85
+    transcription_audio_sample_rate: int = 32000
+    transcription_audio_channels: int = 1
+    transcription_audio_format: str = "pcm_s16le"
     min_keep_duration_sec: float = 0.75
     min_pause_duration_sec: float = 0.35
     max_pause_merge_gap_sec: float = 0.1
@@ -183,6 +186,12 @@ class PipelineConfig(BaseModel):
             kwargs["pause_waveform_threshold_db"] = float(env_val)
         if env_val := getenv("GLING_PAUSE_WAVEFORM_QUIET_RATIO"):
             kwargs["pause_waveform_quiet_ratio"] = float(env_val)
+        if env_val := getenv("GLING_TRANSCRIPTION_AUDIO_SAMPLE_RATE"):
+            kwargs["transcription_audio_sample_rate"] = int(env_val)
+        if env_val := getenv("GLING_TRANSCRIPTION_AUDIO_CHANNELS"):
+            kwargs["transcription_audio_channels"] = int(env_val)
+        if env_val := getenv("GLING_TRANSCRIPTION_AUDIO_FORMAT"):
+            kwargs["transcription_audio_format"] = env_val
         if env_val := getenv("GLING_MIN_KEEP_DURATION_SEC"):
             kwargs["min_keep_duration_sec"] = float(env_val)
         if env_val := getenv("GLING_SEMANTIC_REDUNDANCY_SIMILARITY"):

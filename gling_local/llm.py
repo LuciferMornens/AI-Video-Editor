@@ -167,14 +167,12 @@ class OpenAILLMClient(LLMClient):
             candidate_text = "\n".join(candidate_lines)
 
         system_prompt = (
-            "You are the concision editor for a finished voice track. "
-            "Your only job is to identify redundant repeats and clearly boring detours that add no value. "
-            "Keep the strongest or most informative delivery of each idea, and keep any passage that remains engaging or informative. "
-            "Do NOT rewrite sentences, tighten pacing, fix mistakes, trim filler, or adjust timing for any other reason. "
-            "If a passage is not redundant and not boring, you must leave it untouched. "
-            "When in doubt, keep the line. Only remove a span when you are at least 95% confident it is either redundant or genuinely boring with no useful information. "
-            "If a candidate spans new detail alongside repetition, keep the entire passage instead of trimming part of it. "
-            "Always align removals to natural pauses or silence; never cut mid-thought."
+            "You are the finishing editor on a voice-over destined for release. "
+            "Deliver a professional-grade cut: remove anything that hurts clarity, pacing, or credibility—redundant takes, rambling, obvious mistakes, hesitations, or off-topic asides. "
+            "Never rewrite or paraphrase surviving audio; either keep the original words exactly or remove the entire span. "
+            "Every removal must start and end on a natural boundary (silence, breath, or punctuation) so the remaining audio plays seamlessly. "
+            "Treat the provided transcript timestamps as ground truth down to the millisecond: your start/end values must map precisely to the source. "
+            "Preserve all critical information, claims, and context; if you are unsure whether a line is essential, keep it."
         )
         if config.llm_additional_prompt:
             system_prompt = f"{system_prompt} {config.llm_additional_prompt.strip()}"
@@ -183,9 +181,9 @@ class OpenAILLMClient(LLMClient):
         min_duration = config.llm_cut_min_duration
         max_duration = config.llm_cut_max_duration
         single_word_rule = (
-            "Cuts shorter than {min_duration:.2f}s are only allowed for isolated filler tokens."
-            if config.llm_cut_allow_single_words
-            else "Avoid proposing cuts shorter than {min_duration:.2f}s; rewrite them inside the clean script instead."
+            "Cuts shorter than {min_duration:.2f}s are only allowed when the span is a standalone filler or mouth noise."
+        if config.llm_cut_allow_single_words
+            else "Avoid proposing removals shorter than {min_duration:.2f}s; leave micro-pauses or single words in place."
         ).format(min_duration=min_duration)
 
         if candidate_cuts:
@@ -211,22 +209,20 @@ class OpenAILLMClient(LLMClient):
 
         user_prompt = (
             "Total runtime: {duration:.2f} seconds. Maintain at least {keep_ratio:.1f}% of the runtime.\n"
-            "Focus strictly on duplicate content.\n"
+            "Scope: tighten pacing, drop dead air or hesitations, remove redundant takes, and excise mistakes or low-value tangents.\n"
             "Tasks:\n"
-            "1. Locate spans that either (a) repeat information already delivered elsewhere, or (b) are genuinely boring detours that add no value for the viewer. Keep the clearest or most complete delivery and mark only the redundant or boring repeats for removal.\n"
-            "2. Leave every other line exactly as-is. Do NOT rewrite wording, fix tone, trim filler, or remove pauses unless they are part of a redundant or boring span.\n"
-            "3. For each removal, set reason to 'redundancy' or 'boring' and include a confidence score only when you are sure (>=0.95).\n"
-            "4. Land removals on natural pauses or breaths; adjust start/end so you never cut mid-word.\n"
-            "5. If you cannot safely determine redundancy or boring content with >=0.95 confidence, return an empty removal list.\n"
-            "6. Optional clean_script: only supply it if you can reproduce the transcript with the redundant/boring spans omitted and without rewriting any remaining text; otherwise return an empty string.\n"
+            "1. Identify contiguous spans where removing them improves professionalism—crisper storytelling, stronger flow, or removal of obvious errors. Classify each with a short reason such as 'redundancy', 'rambling', 'filler', 'mistake', or 'pacing', and include a numeric confidence between 0 and 1 (>=0.95).\n"
+            "2. Keep every remaining word exactly as spoken; do NOT rewrite, paraphrase, or alter wording outside of removed spans.\n"
+            "3. Provide start/end timestamps with full precision (two decimals minimum) that align to the transcript. Land on actual pauses or breaths; never cut mid-word.\n"
+            "4. Only propose removals you are ≥0.95 confident will improve the final cut. If unsure, leave it in place.\n"
+            "5. Optional clean_script: only include it if you can reproduce the kept transcript verbatim (minus removed spans). Otherwise, return an empty string.\n"
             "{single_word_rule}\n"
-            "- Stay within the removal budget; if cuts would exceed it, prefer to keep the weaker duplicate.\n"
-            "- Any removal you suggest will be snapped to the nearest safe pause within ±{snap_window:.2f}s; if no safe boundary is found we will drop the suggestion.\n"
+            "- Stay within the removal budget; if cuts would exceed it, keep the lower-impact sections.\n"
+            "- We will snap your boundaries to the nearest safe pause within ±{snap_window:.2f}s. If we cannot find one, the cut will be discarded.\n"
             "{window_guidance}"
             "- Do not recommend any single removal longer than {max_duration:.2f}s.\n"
-            "- Decide independently; do not hedge or ask for clarification.\n\n"
-            "Return ONLY strict JSON with keys: 'clean_script' (string), 'remove_segments' (array of objects with start/end/reason/confidence), optional 'notes'.\n"
-            "Do not include conversational text outside JSON.\n\n"
+            "- Return ONLY strict JSON with keys: 'clean_script' (string), 'remove_segments' (array of objects with start/end/reason/confidence), optional 'notes'.\n"
+            "- No conversational text outside JSON; omit fields rather than inventing placeholders.\n\n"
             "{transcript_notice}\n{transcript_text}"
         ).format(
             duration=duration,

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from gling_local.pipeline import _snap_llm_cuts, _coalesce_llm_cuts
+from gling_local.pipeline import _snap_llm_cuts, _coalesce_llm_cuts, _apply_llm_content_guards
 from gling_local.types import CutSpan, TranscriptBundle, TranscriptSegment, TranscriptWord
 
 
@@ -96,3 +96,45 @@ def test_coalesce_llm_cuts_merges_overlap_and_preserves_reason_confidence():
     assert second.start == 14.0
     assert second.end == 15.0
     assert second.reason == "aside"
+
+
+def test_apply_llm_content_guards_blocks_mid_sentence_cut():
+    words = [
+        TranscriptWord(start=0.0, end=1.0, text="But"),
+        TranscriptWord(start=1.0, end=2.0, text="actually"),
+        TranscriptWord(start=2.0, end=3.0, text="replaces"),
+        TranscriptWord(start=3.0, end=3.8, text="vpn"),
+        TranscriptWord(start=3.8, end=4.6, text="cost"),
+        TranscriptWord(start=4.6, end=5.6, text="Now"),
+    ]
+    segments = [
+        TranscriptSegment(start=0.0, end=2.0, text="But actually", words=words[:2]),
+        TranscriptSegment(start=2.0, end=4.6, text="replaces vpn cost", words=words[2:5]),
+        TranscriptSegment(start=4.6, end=6.0, text="Now it's great.", words=[words[5]]),
+    ]
+    transcript = TranscriptBundle(duration=6.0, language="en", segments=segments)
+    cut = CutSpan(start=2.0, end=4.6, reason="redundancy", confidence=0.98)
+
+    guarded = _apply_llm_content_guards([cut], transcript)
+
+    assert guarded == []
+
+
+def test_apply_llm_content_guards_preserves_unique_token_segment():
+    words = [
+        TranscriptWord(start=0.0, end=1.0, text="Intro."),
+        TranscriptWord(start=1.2, end=2.2, text="useless"),
+        TranscriptWord(start=2.2, end=3.0, text="vpns"),
+        TranscriptWord(start=3.2, end=4.2, text="Summary."),
+    ]
+    segments = [
+        TranscriptSegment(start=0.0, end=1.0, text="Intro.", words=[words[0]]),
+        TranscriptSegment(start=1.2, end=3.0, text="useless vpns", words=words[1:3]),
+        TranscriptSegment(start=3.2, end=4.2, text="Summary.", words=[words[3]]),
+    ]
+    transcript = TranscriptBundle(duration=4.5, language="en", segments=segments)
+    cut = CutSpan(start=1.2, end=3.0, reason="redundancy", confidence=0.98)
+
+    guarded = _apply_llm_content_guards([cut], transcript)
+
+    assert guarded == []

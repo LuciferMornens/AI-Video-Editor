@@ -7,7 +7,7 @@ This repository provides a local-first replica of the core productivity features
 - Intelligent cut detection that combines filler-word patterns and adaptive silence removal.
 - Automatic render using `ffmpeg` with configurable fade, crossfade, and smart policies plus optional loudness matching.
 - Creative assists: AI-generated title ideas and b-roll search prompts with optional Pexels lookup.
-- GPT-5 script doctor (low reasoning mode) that rewrites the transcript, flags redundant stretches, and drives precision cuts while keeping breathing room.
+- GPT-5 finishing editor (low reasoning mode) that flags redundant stretches, trims pacing issues, and makes professional-grade cut decisions while preserving transcript accuracy.
 - LLM-guided cut refinement plus full per-run logging (`runs/<id>/artifacts/pipeline.log`) capturing transcription stats, AI prompts/responses, edited script, and render steps.
 - Full per-run logging (written to `runs/<id>/artifacts/pipeline.log`) capturing transcription stats, heuristic decisions, LLM prompts/responses, and render steps.
 - CLI and FastAPI services, plus dedicated audio QA (`python -m cli.audio_qa`) and benchmarking (`python -m cli.benchmark_transitions`) utilities.

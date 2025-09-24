@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+import string
 import uuid
+from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -15,12 +17,51 @@ from .llm import LLMClient, build_llm_client
 from .logging_utils import configure_run_logger, log_blob
 from .transcription import build_transcriber
 from .transition_plan import load_transcript_words, write_transition_plan
-from .types import CutSpan, PipelineArtifacts, TranscriptBundle
+from .types import CutSpan, PipelineArtifacts, TranscriptBundle, TranscriptWord
 
 LOGGER = logging.getLogger(__name__)
 
 
 _RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{4,40}$")
+
+_TOKEN_TRANSLATION = str.maketrans("", "", string.punctuation)
+_TOKEN_STOPWORDS = {
+    "a",
+    "an",
+    "and",
+    "are",
+    "as",
+    "at",
+    "be",
+    "but",
+    "for",
+    "from",
+    "has",
+    "have",
+    "i",
+    "in",
+    "is",
+    "it",
+    "just",
+    "like",
+    "now",
+    "of",
+    "on",
+    "or",
+    "so",
+    "that",
+    "the",
+    "then",
+    "there",
+    "this",
+    "to",
+    "um",
+    "uh",
+    "we",
+    "well",
+    "you",
+}
+_TERMINAL_PUNCTUATION = {".", "!", "?", "…"}
 
 
 def _normalize_run_id(value: Optional[str]) -> str:
@@ -107,6 +148,106 @@ def _filter_llm_silence_duplicates(
             if coverage >= coverage_threshold and extension <= max_extension:
                 continue
         filtered.append(cut)
+    return filtered
+
+
+def _normalize_token(text: str) -> str:
+    token = text.strip().lower()
+    if not token:
+        return ""
+    token = token.translate(_TOKEN_TRANSLATION)
+    return token
+
+
+def _collect_word_context(
+    transcript: TranscriptBundle,
+) -> Tuple[List[TranscriptWord], Counter[str]]:
+    words = list(transcript.iter_words())
+    counts: Counter[str] = Counter()
+    for word in words:
+        token = _normalize_token(word.text)
+        if token:
+            counts[token] += 1
+    return words, counts
+
+
+def _segment_before(transcript: TranscriptBundle, boundary: float) -> Optional[Tuple[float, float, str]]:
+    previous = None
+    for segment in transcript.segments:
+        if segment.end <= boundary + 1e-6:
+            previous = segment
+        else:
+            break
+    if not previous:
+        return None
+    text = previous.text.strip()
+    if not text:
+        return None
+    return previous.start, previous.end, text
+
+
+def _ends_with_terminal(text: str) -> bool:
+    stripped = text.rstrip()
+    if not stripped:
+        return False
+    return stripped[-1] in _TERMINAL_PUNCTUATION
+
+
+def _apply_llm_content_guards(
+    cuts: List[CutSpan],
+    transcript: TranscriptBundle,
+    logger: Optional[logging.Logger] = None,
+) -> List[CutSpan]:
+    if not cuts:
+        return []
+    words, token_counts = _collect_word_context(transcript)
+    if not words:
+        return cuts
+
+    filtered: List[CutSpan] = []
+    for cut in cuts:
+        cut_words = [
+            word
+            for word in words
+            if not (word.end <= cut.start or word.start >= cut.end)
+        ]
+        if not cut_words:
+            filtered.append(cut)
+            continue
+
+        segment_info = _segment_before(transcript, cut.start)
+        if segment_info is not None:
+            _, _, prev_text = segment_info
+            if not _ends_with_terminal(prev_text):
+                if logger:
+                    logger.debug(
+                        "Blocking LLM cut %.2f-%.2f (previous segment lacks terminal punctuation)",
+                        cut.start,
+                        cut.end,
+                    )
+                continue
+
+        tokens_in_cut = []
+        for word in cut_words:
+            token = _normalize_token(word.text)
+            if not token:
+                continue
+            if len(token) < 3 or token in _TOKEN_STOPWORDS:
+                continue
+            tokens_in_cut.append(token)
+
+        has_unique_content = any(token_counts.get(token, 0) == 1 for token in tokens_in_cut)
+        if has_unique_content:
+            if logger:
+                logger.debug(
+                    "Blocking LLM cut %.2f-%.2f (unique token detected)",
+                    cut.start,
+                    cut.end,
+                )
+            continue
+
+        filtered.append(cut)
+
     return filtered
 
 
@@ -576,6 +717,7 @@ class PipelineOrchestrator:
                     self.config.llm_pause_boundary_sec,
                     run_logger,
                 )
+                llm_cuts = _apply_llm_content_guards(llm_cuts, transcript, run_logger)
                 llm_cuts = _coalesce_llm_cuts(llm_cuts)
                 llm_overlap_sec, llm_unique_sec = _llm_overlap_metrics(llm_cuts, heuristic_cuts)
                 llm_metrics_data = _llm_metrics_summary(llm_cuts, llm_overlap_sec, llm_unique_sec)

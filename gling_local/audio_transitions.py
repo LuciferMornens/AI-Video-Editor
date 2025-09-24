@@ -63,6 +63,8 @@ class TransitionConfig:
     min_clip_ratio: float = 0.2
     loudness_match: bool = False
     curve: str = "sine"
+    fade_fallback_sec: float = 0.06
+    fade_micro_crossfade_sec: float = 0.05
 
 
 @dataclass
@@ -146,17 +148,19 @@ def build_segment_nodes(keep_segments: List[Tuple[float, float]]) -> List[Segmen
 def _trim_fade_for_profile(
     requested: float,
     available_silence: float,
-    fallback_cap: float,
+    guard_sec: float,
+    fallback_sec: float,
 ) -> float:
     """Clamp a fade duration so it never extends past the measured silence."""
 
-    safe_available = max(available_silence - FADE_PROFILE_GUARD_SEC, 0.0)
+    if requested <= 0.0:
+        return 0.0
+
+    safe_available = max(available_silence - guard_sec, 0.0)
     if safe_available > 0.0:
         return min(requested, safe_available)
 
-    fallback = min(fallback_cap, max(available_silence * _FALLBACK_SILENCE_RATIO, 0.0))
-    if fallback <= 0.0:
-        return 0.0
+    fallback = max(fallback_sec, guard_sec, MIN_FADE_FLOOR_SEC)
     return min(requested, fallback)
 
 
@@ -205,16 +209,32 @@ def build_audio_fades(
     profile = segment.silence
     if profile:
         fallback_cap = min(
-            MIN_CLICK_FADE_SEC,
-            segment.duration * 0.05,
-            transition_cfg.fade_default_sec * 0.5,
+            transition_cfg.fade_fallback_sec,
+            segment.duration * 0.5,
+            transition_cfg.fade_default_sec,
         )
 
         if fade_in > 0 and prev_overlap is None:
-            fade_in = _trim_fade_for_profile(fade_in, profile.leading_seconds, fallback_cap)
+            fade_in = _trim_fade_for_profile(
+                fade_in,
+                profile.leading_seconds,
+                FADE_PROFILE_GUARD_SEC,
+                fallback_cap,
+            )
 
         if fade_out > 0 and next_overlap is None:
-            fade_out = _trim_fade_for_profile(fade_out, profile.trailing_seconds, fallback_cap)
+            fade_out = _trim_fade_for_profile(
+                fade_out,
+                profile.trailing_seconds,
+                FADE_PROFILE_GUARD_SEC,
+                fallback_cap,
+            )
+
+    if transition_cfg.mode == "fade":
+        if prev_overlap:
+            fade_in = 0.0
+        if next_overlap:
+            fade_out = 0.0
 
     return fade_in, fade_out
 
@@ -381,7 +401,7 @@ def build_crossfade_chain(
     next_overlaps: List[Optional[float]] = [None] * len(segments)
     overlays: List[CrossfadeOverlay] = []
 
-    if len(segments) == 1 or transition_cfg.mode == "fade":
+    if len(segments) == 1:
         return CrossfadePlan(overlays, audio_sequence, prev_overlaps, next_overlaps)
 
     smart_decisions = smart_decisions or {}
@@ -391,6 +411,41 @@ def build_crossfade_chain(
     for seg in segments:
         segment_starts.append(timeline_start)
         timeline_start += seg.duration
+
+    if transition_cfg.mode == "fade":
+        micro = max(transition_cfg.fade_micro_crossfade_sec, 0.0)
+        if micro <= MIN_FADE_FLOOR_SEC:
+            return CrossfadePlan(overlays, audio_sequence, prev_overlaps, next_overlaps)
+
+        for i in range(len(segments) - 1):
+            curr = segments[i]
+            next_seg = segments[i + 1]
+            trailing = curr.silence.trailing_seconds if curr.silence else 0.0
+            leading = next_seg.silence.leading_seconds if next_seg.silence else 0.0
+
+            safe_trailing = max(trailing - FADE_PROFILE_GUARD_SEC, 0.0)
+            safe_leading = max(leading - FADE_PROFILE_GUARD_SEC, 0.0)
+
+            if safe_trailing > MIN_FADE_FLOOR_SEC or safe_leading > MIN_FADE_FLOOR_SEC:
+                continue
+
+            overlap = min(
+                micro,
+                curr.duration * transition_cfg.min_clip_ratio,
+                next_seg.duration * transition_cfg.min_clip_ratio,
+            )
+
+            if overlap <= MIN_FADE_FLOOR_SEC:
+                continue
+
+            prev_overlaps[i + 1] = overlap
+            next_overlaps[i] = overlap
+            start_time = max(segment_starts[i + 1] - overlap, 0.0)
+            overlays.append(
+                CrossfadeOverlay(segment_index=i + 1, overlap=overlap, start_time=start_time)
+            )
+
+        return CrossfadePlan(overlays, audio_sequence, prev_overlaps, next_overlaps)
 
     for i in range(len(segments) - 1):
         curr = segments[i]

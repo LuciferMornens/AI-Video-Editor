@@ -110,6 +110,8 @@ class PipelineConfig(BaseModel):
     audio_transition_min_clip_ratio: float = 0.2
     audio_loudness_match: bool = False
     audio_transition_curve: Literal["linear", "sine", "log"] = "sine"
+    audio_fade_fallback_sec: float = 0.06
+    audio_fade_micro_crossfade_sec: float = 0.05
     protected_terms: List[ProtectedTerm] = Field(default_factory=lambda: [
         ProtectedTerm(canonical="lucci", variants=["lucie"], max_start_sec=180.0)
     ])
@@ -266,6 +268,10 @@ class PipelineConfig(BaseModel):
         if env_val := getenv("GLING_AUDIO_TRANSITION_CURVE"):
             if env_val in {"linear", "sine", "log"}:
                 kwargs["audio_transition_curve"] = env_val
+        if env_val := getenv("GLING_AUDIO_FADE_FALLBACK_SEC"):
+            kwargs["audio_fade_fallback_sec"] = float(env_val)
+        if env_val := getenv("GLING_AUDIO_FADE_MICRO_CROSSFADE_SEC"):
+            kwargs["audio_fade_micro_crossfade_sec"] = float(env_val)
         if env_val := getenv("GLING_PROTECTED_TERMS"):
             try:
                 parsed = json.loads(env_val)

@@ -104,6 +104,8 @@ def render_video_with_cuts(
     audio_transition_min_clip_ratio: float = 0.2,
     audio_loudness_match: bool = False,
     audio_transition_curve: str = "sine",
+    audio_fade_fallback_sec: float = 0.06,
+    audio_fade_micro_crossfade_sec: float = 0.05,
     audio_loudness_normalize: bool = False,
     audio_loudness_target: float = -16.0,
     audio_loudness_lra: float = 7.0,
@@ -120,6 +122,8 @@ def render_video_with_cuts(
         min_clip_ratio=audio_transition_min_clip_ratio,
         loudness_match=audio_loudness_match,
         curve=audio_transition_curve,
+        fade_fallback_sec=audio_fade_fallback_sec,
+        fade_micro_crossfade_sec=audio_fade_micro_crossfade_sec,
     )
 
     segments = build_segment_nodes(keep_segments)

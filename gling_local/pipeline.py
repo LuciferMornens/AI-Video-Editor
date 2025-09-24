@@ -800,6 +800,8 @@ class PipelineOrchestrator:
                 audio_transition_min_clip_ratio=self.config.audio_transition_min_clip_ratio,
                 audio_loudness_match=self.config.audio_loudness_match,
                 audio_transition_curve=self.config.audio_transition_curve,
+                audio_fade_fallback_sec=self.config.audio_fade_fallback_sec,
+                audio_fade_micro_crossfade_sec=self.config.audio_fade_micro_crossfade_sec,
                 audio_loudness_normalize=self.config.audio_loudness_normalize,
                 audio_loudness_target=self.config.loudness_target_lufs,
                 audio_loudness_lra=self.config.audio_loudness_norm_lra,

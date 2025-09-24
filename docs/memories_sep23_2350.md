@@ -89,3 +89,7 @@
 ## LLM Professional Cut Pass (24 Sep 2025, 16:05 CET)
 - Retuned the LLM system/user prompts to authorize full professional-grade edits (pacing, mistakes, filler) while insisting on verbatim accuracy for kept lines and millisecond-precise timestamps. Cuts now require ≥0.95 confidence and explicit reasons such as `rambling` or `pacing` instead of just `redundancy`.
 - Updated README to describe the refiner as a finishing editor rather than a duplicate-only pass. Tests: `python3.10 -m pytest` (45 passed, 1 expected warning).
+
+## Smoother Fade Transitions (24 Sep 2025, 19:45 CET)
+- Fade mode transitions now keep a configurable 60 ms safety ramp even when silence is scarce, so the next word doesn't snap in after a cut. Added `audio_fade_fallback_sec` / `GLING_AUDIO_FADE_FALLBACK_SEC` and wired it through `render_video_with_cuts` and the transition planner. Tests: `python3.10 -m pytest` (48 passed, 1 expected warning).
+- Added `audio_fade_micro_crossfade_sec` / `GLING_AUDIO_FADE_MICRO_CROSSFADE_SEC` so fade mode can auto-insert tiny crossfades when adjacent segments have no measurable quiet, eliminating the abrupt gap while still honouring fade-first mode. Tests: `python3.10 -m pytest` (50 passed, 1 expected warning).

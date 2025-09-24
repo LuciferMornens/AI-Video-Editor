@@ -220,15 +220,64 @@ def test_inspect_segment_edges_parses_edge_silence(monkeypatch: pytest.MonkeyPat
     assert profile.has_trailing is True
 
 
-def test_fade_mode_shortens_tail_when_no_silence():
+def test_fade_mode_emits_fallback_when_no_silence():
     cfg = transitions.TransitionConfig(mode="fade", fade_default_sec=0.12, min_clip_ratio=0.2)
     segment = _make_segment(0, 0.0, 2.0)
     segment.silence = transitions.SilenceProfile(leading_seconds=0.0, trailing_seconds=0.0)
 
     fade_in, fade_out = transitions.build_audio_fades(segment, cfg, is_first=True, is_last=False)
 
+    assert fade_in == pytest.approx(cfg.fade_fallback_sec, abs=1e-6)
+    assert fade_out == pytest.approx(cfg.fade_fallback_sec, abs=1e-6)
+
+
+def test_fade_mode_respects_configured_fallback():
+    cfg = transitions.TransitionConfig(
+        mode="fade",
+        fade_default_sec=0.2,
+        min_clip_ratio=0.3,
+        fade_fallback_sec=0.09,
+    )
+    segment = _make_segment(1, 0.0, 1.8)
+    segment.silence = transitions.SilenceProfile(leading_seconds=0.0, trailing_seconds=0.0)
+
+    fade_in, fade_out = transitions.build_audio_fades(segment, cfg, is_first=False, is_last=False)
+
+    assert fade_in == pytest.approx(cfg.fade_fallback_sec, abs=1e-6)
+    assert fade_out == pytest.approx(cfg.fade_fallback_sec, abs=1e-6)
+
+
+def test_fade_mode_adds_micro_crossfade_without_silence():
+    cfg = transitions.TransitionConfig(
+        mode="fade",
+        fade_default_sec=0.12,
+        min_clip_ratio=0.5,
+        fade_micro_crossfade_sec=0.05,
+        fade_fallback_sec=0.05,
+    )
+    segments = [
+        _make_segment(0, 0.0, 1.0),
+        _make_segment(1, 1.0, 2.0),
+    ]
+    for seg in segments:
+        seg.silence = transitions.SilenceProfile(leading_seconds=0.0, trailing_seconds=0.0)
+
+    plan = transitions.build_crossfade_chain(segments, cfg)
+
+    assert plan.next_overlaps[0] == pytest.approx(cfg.fade_micro_crossfade_sec, abs=1e-6)
+    assert plan.prev_overlaps[1] == pytest.approx(cfg.fade_micro_crossfade_sec, abs=1e-6)
+
+    first_in, first_out = transitions.build_audio_fades(
+        segments[0], cfg, is_first=True, is_last=False, next_overlap=plan.next_overlaps[0]
+    )
+    assert first_in == pytest.approx(cfg.fade_fallback_sec, abs=1e-6)
+    assert first_out == pytest.approx(0.0, abs=1e-6)
+
+    fade_in, fade_out = transitions.build_audio_fades(
+        segments[1], cfg, is_first=False, is_last=False, prev_overlap=plan.prev_overlaps[1]
+    )
     assert fade_in == pytest.approx(0.0, abs=1e-6)
-    assert fade_out == pytest.approx(0.0, abs=1e-6)
+    assert fade_out == pytest.approx(cfg.fade_fallback_sec, abs=1e-6)
 
 
 def test_fade_mode_honors_measured_silence_bounds():

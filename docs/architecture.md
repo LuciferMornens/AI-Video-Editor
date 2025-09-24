@@ -65,9 +65,9 @@
 - Detects filler words (using configurable dictionary/padding) and pause-based cuts; merges overlaps and dedupes.
 - Offers helper summaries (coverage, confidence) consumed during metadata assembly.
 
-### `audio_silence.py` & `audio_transitions.py`
+- `audio_silence.py` & `audio_transitions.py`
 - `audio_silence` measures leading/trailing silence with ffmpeg `silencedetect`, attaching `SilenceProfile` data to segments.
-- `audio_transitions` uses silence info and config thresholds to choose fade vs crossfade durations, respecting minimum clip ratios and floors.
+- `audio_transitions` uses silence info and config thresholds to choose fade vs crossfade durations, respecting minimum clip ratios, configurable fallback ramps, and micro-crossfades that automatically bridge hard cuts when no silence is available.
 - Debug data records per-segment overlap, gain, silence stats for transition plan exports.
 
 ### `media.py`

@@ -9,6 +9,15 @@ from typing import Dict, List, Optional, Tuple
 
 
 LOGGER = logging.getLogger(__name__)
+
+FADE_PROFILE_GUARD_SEC = 0.01
+"""Seconds of measured silence to hold back to avoid touching speech when tapering."""
+
+MIN_CLICK_FADE_SEC = 0.008
+"""Smallest fade duration we will emit when only trace amounts of silence exist."""
+
+_FALLBACK_SILENCE_RATIO = 0.5
+"""When silence is scarce, at most this portion is used for the taper."""
 try:
     from .audio_silence import (
     MIN_ANALYSIS_WINDOW_SEC,
@@ -16,7 +25,6 @@ try:
     MIN_EDGE_SILENCE_FOR_OVERLAY_SEC,
     MIN_OVERLAP_SEC,
     MIN_SILENCE_RUN_SEC,
-    SILENCE_OVERLAP_PAD_SEC,
     SilenceProfile,
     collect_silence_profiles,
         inspect_segment_edges,
@@ -40,7 +48,6 @@ except ImportError:  # pragma: no cover - allow direct execution in tests
     MIN_EDGE_SILENCE_FOR_OVERLAY_SEC = _silence_module.MIN_EDGE_SILENCE_FOR_OVERLAY_SEC
     MIN_OVERLAP_SEC = _silence_module.MIN_OVERLAP_SEC
     MIN_SILENCE_RUN_SEC = _silence_module.MIN_SILENCE_RUN_SEC
-    SILENCE_OVERLAP_PAD_SEC = _silence_module.SILENCE_OVERLAP_PAD_SEC
     SilenceProfile = _silence_module.SilenceProfile
     collect_silence_profiles = _silence_module.collect_silence_profiles
     inspect_segment_edges = _silence_module.inspect_segment_edges
@@ -136,6 +143,23 @@ def build_segment_nodes(keep_segments: List[Tuple[float, float]]) -> List[Segmen
     return segments
 
 
+def _trim_fade_for_profile(
+    requested: float,
+    available_silence: float,
+    fallback_cap: float,
+) -> float:
+    """Clamp a fade duration so it never extends past the measured silence."""
+
+    safe_available = max(available_silence - FADE_PROFILE_GUARD_SEC, 0.0)
+    if safe_available > 0.0:
+        return min(requested, safe_available)
+
+    fallback = min(fallback_cap, max(available_silence * _FALLBACK_SILENCE_RATIO, 0.0))
+    if fallback <= 0.0:
+        return 0.0
+    return min(requested, fallback)
+
+
 def build_audio_fades(
     segment: SegmentNode,
     transition_cfg: TransitionConfig,
@@ -180,15 +204,17 @@ def build_audio_fades(
 
     profile = segment.silence
     if profile:
-        pad = max(SILENCE_OVERLAP_PAD_SEC, MIN_FADE_FLOOR_SEC)
+        fallback_cap = min(
+            MIN_CLICK_FADE_SEC,
+            segment.duration * 0.05,
+            transition_cfg.fade_default_sec * 0.5,
+        )
+
         if fade_in > 0 and prev_overlap is None:
-            allowed = profile.leading_seconds + pad if profile.leading_seconds > 0 else pad
-            fade_in = min(fade_in, allowed)
-            fade_in = max(MIN_FADE_FLOOR_SEC, fade_in)
+            fade_in = _trim_fade_for_profile(fade_in, profile.leading_seconds, fallback_cap)
+
         if fade_out > 0 and next_overlap is None:
-            allowed = profile.trailing_seconds + pad if profile.trailing_seconds > 0 else pad
-            fade_out = min(fade_out, allowed)
-            fade_out = max(MIN_FADE_FLOOR_SEC, fade_out)
+            fade_out = _trim_fade_for_profile(fade_out, profile.trailing_seconds, fallback_cap)
 
     return fade_in, fade_out
 
@@ -249,10 +275,15 @@ def _calculate_overlap_seconds(
         next_seg.duration * transition_cfg.min_clip_ratio,
     )
 
+    safe_trailing = max(trailing - FADE_PROFILE_GUARD_SEC, 0.0)
+    safe_leading = max(leading - FADE_PROFILE_GUARD_SEC, 0.0)
+    if safe_trailing <= 0.0 or safe_leading <= 0.0:
+        return 0.0
+
     silence_caps = (
-        trailing + SILENCE_OVERLAP_PAD_SEC,
-        leading + SILENCE_OVERLAP_PAD_SEC,
-        trailing + leading + SILENCE_OVERLAP_PAD_SEC,
+        safe_trailing,
+        safe_leading,
+        max(trailing + leading - 2 * FADE_PROFILE_GUARD_SEC, 0.0),
     )
 
     overlap = min(
@@ -528,6 +559,8 @@ __all__ = [
     "CrossfadeOverlay",
     "CrossfadePlan",
     "LoudnessCache",
+    "FADE_PROFILE_GUARD_SEC",
+    "MIN_CLICK_FADE_SEC",
     "build_segment_nodes",
     "build_audio_fades",
     "get_ffmpeg_curve",

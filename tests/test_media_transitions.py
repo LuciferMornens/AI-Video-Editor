@@ -227,8 +227,20 @@ def test_fade_mode_shortens_tail_when_no_silence():
 
     fade_in, fade_out = transitions.build_audio_fades(segment, cfg, is_first=True, is_last=False)
 
-    assert fade_in == pytest.approx(max(transitions.SILENCE_OVERLAP_PAD_SEC, transitions.MIN_FADE_FLOOR_SEC), abs=1e-6)
-    assert fade_out == pytest.approx(max(transitions.SILENCE_OVERLAP_PAD_SEC, transitions.MIN_FADE_FLOOR_SEC), abs=1e-6)
+    assert fade_in == pytest.approx(0.0, abs=1e-6)
+    assert fade_out == pytest.approx(0.0, abs=1e-6)
+
+
+def test_fade_mode_honors_measured_silence_bounds():
+    cfg = transitions.TransitionConfig(mode="fade", fade_default_sec=0.12, min_clip_ratio=0.2)
+    segment = _make_segment(0, 0.0, 2.0)
+    segment.silence = transitions.SilenceProfile(leading_seconds=0.04, trailing_seconds=0.03)
+
+    fade_in, fade_out = transitions.build_audio_fades(segment, cfg, is_first=True, is_last=False)
+
+    guard = transitions.FADE_PROFILE_GUARD_SEC
+    assert fade_in == pytest.approx(max(segment.silence.leading_seconds - guard, 0.0), abs=1e-6)
+    assert fade_out == pytest.approx(max(segment.silence.trailing_seconds - guard, 0.0), abs=1e-6)
 
 
 def test_smart_transition_skips_crossfade_without_quiet():
@@ -267,8 +279,17 @@ def test_smart_transition_scales_overlap_with_available_quiet():
         silence_profiles=profiles,
     )
 
+    guard = transitions.FADE_PROFILE_GUARD_SEC
+    expected_overlap = min(
+        max(profiles[0].trailing_seconds - guard, 0.0),
+        max(profiles[1].leading_seconds - guard, 0.0),
+        max(profiles[0].trailing_seconds + profiles[1].leading_seconds - 2 * guard, 0.0),
+        cfg.crossfade_sec,
+    )
+
     assert decisions[1]["use_crossfade"] is True
-    assert decisions[1]["overlap_ratio"] == pytest.approx(0.12 / 0.18, rel=0.05)
+    assert decisions[1]["overlap_seconds"] == pytest.approx(expected_overlap, abs=1e-6)
+    assert decisions[1]["overlap_ratio"] == pytest.approx(expected_overlap / cfg.crossfade_sec, rel=0.05)
 
 
 def test_render_video_with_cuts_collects_transition_debug(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):

@@ -195,6 +195,73 @@ def test_crossfade_base_stream_has_no_fade_in_with_prev_overlap():
     assert fade_out == pytest.approx(0.12, abs=1e-6)
 
 
+def test_smart_fallback_skips_overlay_without_silence():
+    cfg = transitions.TransitionConfig(mode="smart", crossfade_sec=0.18, fade_default_sec=0.12)
+    segments = [
+        _make_segment(0, 0.0, 1.8),
+        _make_segment(1, 1.8, 3.6),
+    ]
+    for seg in segments:
+        seg.silence = transitions.SilenceProfile(
+            leading_seconds=0.0,
+            trailing_seconds=0.0,
+            has_leading=False,
+            has_trailing=False,
+        )
+
+    smart_decisions = {
+        0: {"fade_out_allowance": 0.0},
+        1: {
+            "fade_in_allowance": 0.0,
+            "use_crossfade": False,
+            "overlap_ratio": 0.0,
+            "overlap_seconds": 0.0,
+        },
+    }
+
+    plan = transitions.build_crossfade_chain(segments, cfg, smart_decisions=smart_decisions)
+
+    assert not plan.overlays
+    assert plan.prev_overlaps[1] is None
+    assert "fallback_overlap" not in smart_decisions[1]
+
+
+def test_smart_fallback_uses_available_silence_duration():
+    cfg = transitions.TransitionConfig(mode="smart", crossfade_sec=0.18, fade_default_sec=0.12)
+    segments = [
+        _make_segment(0, 0.0, 1.8),
+        _make_segment(1, 1.8, 3.6),
+    ]
+    segments[0].silence = transitions.SilenceProfile(
+        leading_seconds=0.0,
+        trailing_seconds=0.06,
+        has_leading=False,
+        has_trailing=True,
+    )
+    segments[1].silence = transitions.SilenceProfile(
+        leading_seconds=0.04,
+        trailing_seconds=0.0,
+        has_leading=True,
+        has_trailing=False,
+    )
+
+    smart_decisions = {
+        0: {"fade_out_allowance": 0.0},
+        1: {
+            "fade_in_allowance": 0.0,
+            "use_crossfade": False,
+            "overlap_ratio": 0.0,
+            "overlap_seconds": 0.0,
+        },
+    }
+
+    plan = transitions.build_crossfade_chain(segments, cfg, smart_decisions=smart_decisions)
+
+    assert len(plan.overlays) == 1
+    assert plan.prev_overlaps[1] == pytest.approx(0.08, rel=1e-1)
+    assert smart_decisions[1]["fallback_overlap"] == pytest.approx(plan.prev_overlaps[1], rel=1e-6)
+
+
 def test_detect_silence_boundaries_flags_trailing_start(monkeypatch: pytest.MonkeyPatch):
     calls: List[str] = []
 
@@ -336,7 +403,7 @@ def test_smart_transition_skips_crossfade_without_quiet():
     assert decisions[1]["overlap_ratio"] == pytest.approx(0.0)
 
 
-def test_smart_crossfade_chain_uses_micro_overlap_when_silence_absent():
+def test_smart_crossfade_chain_skips_micro_overlap_without_silence():
     cfg = transitions.TransitionConfig(
         mode="smart",
         crossfade_sec=0.18,
@@ -360,17 +427,10 @@ def test_smart_crossfade_chain_uses_micro_overlap_when_silence_absent():
 
     plan = transitions.build_crossfade_chain(segments, cfg, smart_decisions=decisions)
 
-    fallback = min(
-        max(cfg.fade_micro_crossfade_sec, transitions.SMART_MIN_FALLBACK_OVERLAP_SEC),
-        segments[0].duration * cfg.min_clip_ratio,
-        segments[1].duration * cfg.min_clip_ratio,
-        cfg.crossfade_sec,
-    )
-    expected = pytest.approx(fallback, abs=1e-6)
-    assert plan.next_overlaps[0] == expected
-    assert plan.prev_overlaps[1] == expected
+    assert plan.next_overlaps[0] is None
+    assert plan.prev_overlaps[1] is None
     assert decisions[1]["use_crossfade"] is False
-    assert decisions[1]["fallback_overlap"] == expected
+    assert "fallback_overlap" not in decisions[1]
 
 
 def test_smart_transition_scales_overlap_with_available_quiet():

@@ -600,12 +600,28 @@ def build_crossfade_chain(
 
         if not should_crossfade or overlap_seconds <= MIN_FADE_FLOOR_SEC:
             if transition_cfg.fade_micro_crossfade_sec > MIN_CLICK_FADE_SEC:
-                trailing = curr.silence.trailing_seconds if curr.silence else 0.0
-                leading = next_seg.silence.leading_seconds if next_seg.silence else 0.0
-                if (
-                    trailing < MIN_EDGE_SILENCE_FOR_OVERLAY_SEC
-                    and leading < MIN_EDGE_SILENCE_FOR_OVERLAY_SEC
-                ):
+                trailing_profile = curr.silence or SilenceProfile()
+                leading_profile = next_seg.silence or SilenceProfile()
+
+                fade_out_allowance = 0.0
+                fade_in_allowance = 0.0
+                if transition_cfg.mode == "smart" and smart_decisions:
+                    prev_decision = smart_decisions.get(i) or {}
+                    next_decision = smart_decisions.get(i + 1) or {}
+                    fade_out_allowance = float(prev_decision.get("fade_out_allowance", 0.0) or 0.0)
+                    fade_in_allowance = float(next_decision.get("fade_in_allowance", 0.0) or 0.0)
+
+                effective_trailing = max(
+                    trailing_profile.trailing_seconds - FADE_PROFILE_GUARD_SEC + fade_out_allowance,
+                    0.0,
+                )
+                effective_leading = max(
+                    leading_profile.leading_seconds - FADE_PROFILE_GUARD_SEC + fade_in_allowance,
+                    0.0,
+                )
+                available = max(effective_trailing + effective_leading, 0.0)
+
+                if available > MIN_CLICK_FADE_SEC:
                     fallback_overlap = min(
                         max(
                             transition_cfg.fade_micro_crossfade_sec,
@@ -614,9 +630,11 @@ def build_crossfade_chain(
                         curr.duration * transition_cfg.min_clip_ratio,
                         next_seg.duration * transition_cfg.min_clip_ratio,
                         transition_cfg.crossfade_sec,
+                        available,
                     )
                     if fallback_overlap <= MIN_CLICK_FADE_SEC:
                         fallback_overlap = None
+
             if fallback_overlap is None:
                 continue
             overlap_seconds = fallback_overlap

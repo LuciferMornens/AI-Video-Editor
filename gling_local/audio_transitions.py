@@ -16,6 +16,24 @@ FADE_PROFILE_GUARD_SEC = 0.01
 MIN_CLICK_FADE_SEC = 0.008
 """Smallest fade duration we will emit when only trace amounts of silence exist."""
 
+SMART_EDGE_ALLOWANCE_SEC = 0.02
+"""Extra taper we allow past measured silence in smart mode to ease harsh seams."""
+
+SMART_MIN_FADE_SEC = 0.045
+"""Floor for smart-mode fades when little-to-no silence exists around cuts."""
+
+SMART_MAX_FADE_MULTIPLIER = 1.4
+"""Maximum expansion factor applied to the configured default fade in smart mode."""
+
+SMART_MIN_COMBINED_SILENCE_SEC = 0.08
+"""Combined leading/trailing silence below this triggers additional smart tapering."""
+
+SMART_SCARCITY_BOOST = 0.4
+"""Boost factor for additional fade length when silence is scarce."""
+
+SMART_MIN_FALLBACK_OVERLAP_SEC = 0.12
+"""Minimum crossfade duration we enforce when synthesizing an overlap."""
+
 _FALLBACK_SILENCE_RATIO = 0.5
 """When silence is scarce, at most this portion is used for the taper."""
 try:
@@ -150,13 +168,14 @@ def _trim_fade_for_profile(
     available_silence: float,
     guard_sec: float,
     fallback_sec: float,
+    allowance: float = 0.0,
 ) -> float:
     """Clamp a fade duration so it never extends past the measured silence."""
 
     if requested <= 0.0:
         return 0.0
 
-    safe_available = max(available_silence - guard_sec, 0.0)
+    safe_available = max(available_silence - guard_sec + allowance, 0.0)
     if safe_available > 0.0:
         return min(requested, safe_available)
 
@@ -171,16 +190,34 @@ def build_audio_fades(
     is_last: bool,
     prev_overlap: Optional[float] = None,
     next_overlap: Optional[float] = None,
+    smart_decision: Optional[Dict[str, object]] = None,
 ) -> Tuple[float, float]:
     fade_in = 0.0
     fade_out = 0.0
 
     max_fade = segment.duration * transition_cfg.min_clip_ratio
 
-    dynamic_cap = min(
-        transition_cfg.fade_default_sec,
-        max(0.015, segment.duration * 0.12),
-    )
+    if transition_cfg.mode == "smart":
+        dynamic_cap = min(
+            transition_cfg.fade_default_sec * SMART_MAX_FADE_MULTIPLIER,
+            max(transition_cfg.fade_default_sec, segment.duration * 0.24),
+            segment.duration * 0.5,
+        )
+    else:
+        dynamic_cap = min(
+            transition_cfg.fade_default_sec,
+            max(0.015, segment.duration * 0.12),
+        )
+
+    min_fade_in = 0.0
+    min_fade_out = 0.0
+    fade_in_allowance = 0.0
+    fade_out_allowance = 0.0
+    if transition_cfg.mode == "smart" and smart_decision:
+        min_fade_in = float(smart_decision.get("min_fade_in", 0.0) or 0.0)
+        min_fade_out = float(smart_decision.get("min_fade_out", 0.0) or 0.0)
+        fade_in_allowance = float(smart_decision.get("fade_in_allowance", 0.0) or 0.0)
+        fade_out_allowance = float(smart_decision.get("fade_out_allowance", 0.0) or 0.0)
 
     if transition_cfg.mode == "fade":
         max_allowed = segment.duration / 2.0
@@ -203,6 +240,21 @@ def build_audio_fades(
         else:
             fade_out = min(fade_out_target, max_fade)
 
+    fallback_overlap = 0.0
+    if smart_decision:
+        fallback_overlap = float(smart_decision.get("fallback_overlap", 0.0) or 0.0)
+
+    if transition_cfg.mode == "smart" and fallback_overlap > 0.0:
+        if prev_overlap is not None:
+            fade_in = max(fade_in, min(fallback_overlap, dynamic_cap))
+        if next_overlap is not None:
+            fade_out = max(fade_out, min(fallback_overlap, dynamic_cap))
+
+    if min_fade_in > 0.0 and fade_in < min_fade_in and prev_overlap is None:
+        fade_in = min_fade_in
+    if min_fade_out > 0.0 and fade_out < min_fade_out and next_overlap is None:
+        fade_out = min_fade_out
+
     fade_in = min(fade_in, dynamic_cap)
     fade_out = min(fade_out, dynamic_cap)
 
@@ -220,6 +272,7 @@ def build_audio_fades(
                 profile.leading_seconds,
                 FADE_PROFILE_GUARD_SEC,
                 fallback_cap,
+                (fade_in_allowance if transition_cfg.mode == "smart" else 0.0),
             )
 
         if fade_out > 0 and next_overlap is None:
@@ -228,6 +281,7 @@ def build_audio_fades(
                 profile.trailing_seconds,
                 FADE_PROFILE_GUARD_SEC,
                 fallback_cap,
+                (fade_out_allowance if transition_cfg.mode == "smart" else 0.0),
             )
 
     if transition_cfg.mode == "fade":
@@ -270,6 +324,7 @@ def _calculate_overlap_seconds(
     next_seg: SegmentNode,
     transition_cfg: TransitionConfig,
     desired_ratio: float = 1.0,
+    allow_soft_edges: bool = False,
 ) -> float:
     if transition_cfg.crossfade_sec <= 0:
         return 0.0
@@ -284,7 +339,14 @@ def _calculate_overlap_seconds(
         trailing < MIN_EDGE_SILENCE_FOR_OVERLAY_SEC
         or leading < MIN_EDGE_SILENCE_FOR_OVERLAY_SEC
     ):
-        return 0.0
+        if not allow_soft_edges:
+            return 0.0
+        combined = trailing + leading
+        if combined < max(MIN_OVERLAP_SEC, MIN_EDGE_SILENCE_FOR_OVERLAY_SEC * 1.2):
+            return 0.0
+        soft_threshold = MIN_EDGE_SILENCE_FOR_OVERLAY_SEC * 0.6
+        if trailing < soft_threshold or leading < soft_threshold:
+            return 0.0
 
     base_target = transition_cfg.crossfade_sec * max(0.0, min(desired_ratio, 1.0))
     if base_target <= 0.0:
@@ -295,15 +357,19 @@ def _calculate_overlap_seconds(
         next_seg.duration * transition_cfg.min_clip_ratio,
     )
 
-    safe_trailing = max(trailing - FADE_PROFILE_GUARD_SEC, 0.0)
-    safe_leading = max(leading - FADE_PROFILE_GUARD_SEC, 0.0)
+    guard = FADE_PROFILE_GUARD_SEC
+    trailing_allowance = SMART_EDGE_ALLOWANCE_SEC if allow_soft_edges else 0.0
+    leading_allowance = SMART_EDGE_ALLOWANCE_SEC if allow_soft_edges else 0.0
+
+    safe_trailing = max(trailing - guard + trailing_allowance, 0.0)
+    safe_leading = max(leading - guard + leading_allowance, 0.0)
     if safe_trailing <= 0.0 or safe_leading <= 0.0:
         return 0.0
 
     silence_caps = (
         safe_trailing,
         safe_leading,
-        max(trailing + leading - 2 * FADE_PROFILE_GUARD_SEC, 0.0),
+        max(trailing + leading - 2 * guard + trailing_allowance + leading_allowance, 0.0),
     )
 
     overlap = min(
@@ -317,6 +383,30 @@ def _calculate_overlap_seconds(
         return 0.0
 
     return max(0.0, overlap)
+
+
+def _compute_smart_min_fade(
+    prev_seg: SegmentNode,
+    next_seg: SegmentNode,
+    transition_cfg: TransitionConfig,
+) -> Tuple[float, float]:
+    prev_profile = prev_seg.silence or SilenceProfile()
+    next_profile = next_seg.silence or SilenceProfile()
+
+    trailing = max(prev_profile.trailing_seconds, 0.0)
+    leading = max(next_profile.leading_seconds, 0.0)
+    combined = trailing + leading
+
+    scarcity = max(SMART_MIN_COMBINED_SILENCE_SEC - combined, 0.0)
+    fallback = max(MIN_FADE_FLOOR_SEC, transition_cfg.fade_fallback_sec)
+    base = fallback + scarcity * SMART_SCARCITY_BOOST
+    max_cap = min(
+        transition_cfg.fade_default_sec * SMART_MAX_FADE_MULTIPLIER,
+        max(transition_cfg.fade_default_sec, fallback),
+    )
+    target = min(max(base, SMART_MIN_FADE_SEC), max_cap)
+
+    return target, combined
 
 
 def smart_transition_decision(
@@ -355,6 +445,12 @@ def smart_transition_decision(
         profile = profiles[i] if i < len(profiles) else seg.silence or SilenceProfile()
         seg.silence = profile
 
+        decision = decisions.setdefault(i, {})
+        decision.setdefault("min_fade_in", 0.0)
+        decision.setdefault("min_fade_out", 0.0)
+        decision.setdefault("fade_in_allowance", 0.0)
+        decision.setdefault("fade_out_allowance", 0.0)
+
         if i == 0 or transition_cfg.crossfade_sec <= 0:
             use_crossfade = False
             overlap_ratio = 0.0
@@ -366,6 +462,7 @@ def smart_transition_decision(
                 seg,
                 transition_cfg,
                 desired_ratio=1.0,
+                allow_soft_edges=transition_cfg.mode == "smart",
             )
 
             if overlap_seconds <= 0.0:
@@ -375,15 +472,39 @@ def smart_transition_decision(
                 overlap_ratio = overlap_seconds / transition_cfg.crossfade_sec
                 use_crossfade = True
 
-        decisions[i] = {
-            "use_crossfade": use_crossfade,
-            "overlap_ratio": min(overlap_ratio, 1.0),
-            "has_silence_start": profile.has_leading,
-            "has_silence_end": profile.has_trailing,
-            "leading_silence": profile.leading_seconds,
-            "trailing_silence": profile.trailing_seconds,
-            "overlap_seconds": overlap_seconds,
-        }
+            if transition_cfg.mode == "smart" and overlap_seconds <= MIN_FADE_FLOOR_SEC:
+                prev_decision = decisions.setdefault(i - 1, {})
+                prev_decision.setdefault("min_fade_in", 0.0)
+                prev_decision.setdefault("min_fade_out", 0.0)
+                prev_decision.setdefault("fade_in_allowance", 0.0)
+                prev_decision.setdefault("fade_out_allowance", 0.0)
+
+                target_fade, combined_silence = _compute_smart_min_fade(prev_seg, seg, transition_cfg)
+                prev_decision["min_fade_out"] = max(prev_decision["min_fade_out"], target_fade)
+                decision["min_fade_in"] = max(decision["min_fade_in"], target_fade)
+
+                if combined_silence < SMART_MIN_COMBINED_SILENCE_SEC:
+                    prev_decision["fade_out_allowance"] = max(
+                        prev_decision["fade_out_allowance"], SMART_EDGE_ALLOWANCE_SEC
+                    )
+                    decision["fade_in_allowance"] = max(
+                        decision["fade_in_allowance"], SMART_EDGE_ALLOWANCE_SEC
+                    )
+
+        if transition_cfg.mode == "smart" and i == 0:
+            decision["min_fade_in"] = max(decision["min_fade_in"], transition_cfg.fade_fallback_sec)
+
+        decision.update(
+            {
+                "use_crossfade": use_crossfade,
+                "overlap_ratio": min(overlap_ratio, 1.0),
+                "has_silence_start": profile.has_leading,
+                "has_silence_end": profile.has_trailing,
+                "leading_silence": profile.leading_seconds,
+                "trailing_silence": profile.trailing_seconds,
+                "overlap_seconds": overlap_seconds,
+            }
+        )
 
     return decisions
 
@@ -469,13 +590,37 @@ def build_crossfade_chain(
                 next_seg,
                 transition_cfg,
                 desired_ratio=desired_ratio,
+                allow_soft_edges=transition_cfg.mode == "smart",
             )
 
         if decision is not None:
             decision["applied_overlap"] = overlap_seconds
 
+        fallback_overlap = None
+
         if not should_crossfade or overlap_seconds <= MIN_FADE_FLOOR_SEC:
-            continue
+            if transition_cfg.fade_micro_crossfade_sec > MIN_CLICK_FADE_SEC:
+                trailing = curr.silence.trailing_seconds if curr.silence else 0.0
+                leading = next_seg.silence.leading_seconds if next_seg.silence else 0.0
+                if (
+                    trailing < MIN_EDGE_SILENCE_FOR_OVERLAY_SEC
+                    and leading < MIN_EDGE_SILENCE_FOR_OVERLAY_SEC
+                ):
+                    fallback_overlap = min(
+                        max(
+                            transition_cfg.fade_micro_crossfade_sec,
+                            SMART_MIN_FALLBACK_OVERLAP_SEC,
+                        ),
+                        curr.duration * transition_cfg.min_clip_ratio,
+                        next_seg.duration * transition_cfg.min_clip_ratio,
+                        transition_cfg.crossfade_sec,
+                    )
+                    if fallback_overlap <= MIN_CLICK_FADE_SEC:
+                        fallback_overlap = None
+            if fallback_overlap is None:
+                continue
+            overlap_seconds = fallback_overlap
+            should_crossfade = True
 
         overlap = min(
             overlap_seconds,
@@ -488,6 +633,11 @@ def build_crossfade_chain(
 
         prev_overlaps[i + 1] = overlap
         next_overlaps[i] = overlap
+
+        if decision is not None:
+            decision["applied_overlap"] = overlap
+            if fallback_overlap is not None:
+                decision["fallback_overlap"] = fallback_overlap
 
         start_time = max(segment_starts[i + 1] - overlap, 0.0)
         overlays.append(CrossfadeOverlay(segment_index=i + 1, overlap=overlap, start_time=start_time))

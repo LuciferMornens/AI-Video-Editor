@@ -776,7 +776,12 @@ class PipelineOrchestrator:
             "Final cuts=%d total_removed=%.2fs", len(cuts), sum(c.duration for c in cuts)
         )
 
-        keep_segments = media.compute_keep_segments(cuts, transcript.duration)
+        word_bounds = [(word.start, word.end) for word in transcript.iter_words()]
+        keep_segments = media.compute_keep_segments(
+            cuts,
+            transcript.duration,
+            word_boundaries=word_bounds,
+        )
         run_logger.info("Keep segments=%d", len(keep_segments))
         rendered_path: Optional[Path] = None
         qa_metrics: Dict[str, object] = {}

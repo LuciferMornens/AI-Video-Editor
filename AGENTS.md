@@ -13,8 +13,10 @@ Call the MCP tool **`memory_resume`** with a stable `session_id` and a modest `t
 **Work in small, verifiable steps**  
 After each meaningful change (edit, test run, migration), call **`memory_commit`** to append a micro‑frame:
 - `decisions`: brief, factual (`type`, `summary`, `evidence` IDs). The `type` **must** be one of `DECISION`, `ASSUMPTION`, `FIX`, `BLOCKER`, or `NOTE`. Use these labels even for code updates or test outcomes, and reference artifacts via their IDs in `evidence`.  
-- `artifacts`: **real diffs or file spans** with line content, plus short test traces. Set `kind` using the uppercase enums `DIFF`, `SNIPPET`, `CONFIG`, `FIXTURE`, `TEST_TRACE`, `LOG`, or `OTHER`. Avoid prose summaries without code.  
+- `artifacts`: **real diffs or file spans** with line content, plus short test traces. Prefer staged Git diffs (`git diff --cached`) when available so the snippet matches the repo exactly; otherwise generate faithful patch text manually. Set `kind` using the uppercase enums `DIFF`, `SNIPPET`, `CONFIG`, `FIXTURE`, `TEST_TRACE`, `LOG`, or `OTHER`. Avoid prose summaries without code.  
 - `facts`: durable project rules (build/test commands, repo conventions).
+
+- When the change is complete and tests pass, stage the files and create a concise commit (`git commit -am "<summary>"`) before moving on. Keep commits scoped to one logical improvement.
 
 **Fetch precisely, not broadly**  
 - Use **`memory_fetch(id)`** for a record by ID (artifacts return a resource link).  

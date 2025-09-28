@@ -9,6 +9,7 @@ from typing import List
 import pytest
 
 import gling_local.media as media
+from gling_local.types import CutSpan
 
 
 _MODULE_PATH = Path(__file__).resolve().parent.parent / "gling_local" / "audio_transitions.py"
@@ -123,6 +124,29 @@ def test_fade_lengths_respect_clip_ratio():
         if duration > 0.6:
             assert fade_in > 0.0
             assert fade_out > 0.0
+
+
+def test_compute_keep_segments_preserves_breath_padding():
+    cuts = [CutSpan(start=1.0, end=1.3, reason="filler", confidence=1.0)]
+    keep = media.compute_keep_segments(cuts, duration=3.0)
+
+    assert keep[0] == pytest.approx((0.0, 1.1), abs=1e-6)
+    assert keep[1] == pytest.approx((1.2, 3.0), abs=1e-6)
+
+
+def test_compute_keep_segments_respects_word_boundaries():
+    cuts = [CutSpan(start=1.0, end=2.0, reason="silence", confidence=1.0)]
+    word_bounds = [(0.0, 0.9), (2.2, 2.4)]
+
+    keep = media.compute_keep_segments(
+        cuts,
+        duration=4.0,
+        word_boundaries=word_bounds,
+        word_guard_sec=0.05,
+    )
+
+    assert keep[0][1] >= 0.95 - 1e-6
+    assert keep[1][0] <= 2.15 + 1e-6
 
 
 def test_crossfade_minimum_overlap_enforced():
@@ -312,6 +336,43 @@ def test_smart_transition_skips_crossfade_without_quiet():
     assert decisions[1]["overlap_ratio"] == pytest.approx(0.0)
 
 
+def test_smart_crossfade_chain_uses_micro_overlap_when_silence_absent():
+    cfg = transitions.TransitionConfig(
+        mode="smart",
+        crossfade_sec=0.18,
+        fade_default_sec=0.12,
+        fade_micro_crossfade_sec=0.05,
+        min_clip_ratio=0.4,
+    )
+    segments = [_make_segment(0, 0.0, 1.2), _make_segment(1, 1.2, 2.6)]
+    profiles = [
+        transitions.SilenceProfile(leading_seconds=0.0, trailing_seconds=0.0),
+        transitions.SilenceProfile(leading_seconds=0.0, trailing_seconds=0.0),
+    ]
+
+    decisions = transitions.smart_transition_decision(
+        "ffmpeg",
+        segments,
+        Path("video.mp4"),
+        cfg,
+        silence_profiles=profiles,
+    )
+
+    plan = transitions.build_crossfade_chain(segments, cfg, smart_decisions=decisions)
+
+    fallback = min(
+        max(cfg.fade_micro_crossfade_sec, transitions.SMART_MIN_FALLBACK_OVERLAP_SEC),
+        segments[0].duration * cfg.min_clip_ratio,
+        segments[1].duration * cfg.min_clip_ratio,
+        cfg.crossfade_sec,
+    )
+    expected = pytest.approx(fallback, abs=1e-6)
+    assert plan.next_overlaps[0] == expected
+    assert plan.prev_overlaps[1] == expected
+    assert decisions[1]["use_crossfade"] is False
+    assert decisions[1]["fallback_overlap"] == expected
+
+
 def test_smart_transition_scales_overlap_with_available_quiet():
     cfg = transitions.TransitionConfig(mode="smart", crossfade_sec=0.18, fade_default_sec=0.12, min_clip_ratio=0.2)
     segments = [_make_segment(0, 0.0, 1.0), _make_segment(1, 1.0, 2.0)]
@@ -328,17 +389,81 @@ def test_smart_transition_scales_overlap_with_available_quiet():
         silence_profiles=profiles,
     )
 
-    guard = transitions.FADE_PROFILE_GUARD_SEC
-    expected_overlap = min(
-        max(profiles[0].trailing_seconds - guard, 0.0),
-        max(profiles[1].leading_seconds - guard, 0.0),
-        max(profiles[0].trailing_seconds + profiles[1].leading_seconds - 2 * guard, 0.0),
-        cfg.crossfade_sec,
+    assert decisions[1]["use_crossfade"] is True
+    assert decisions[1]["overlap_seconds"] == pytest.approx(0.09, rel=1e-3)
+    assert decisions[1]["overlap_ratio"] == pytest.approx(0.09 / cfg.crossfade_sec, rel=0.05)
+
+
+def test_smart_transition_allows_soft_crossfade_when_one_edge_quiet():
+    cfg = transitions.TransitionConfig(mode="smart", crossfade_sec=0.18, fade_default_sec=0.12, min_clip_ratio=0.2)
+    segments = [_make_segment(0, 0.0, 1.0), _make_segment(1, 1.0, 2.0)]
+    profiles = [
+        transitions.SilenceProfile(leading_seconds=0.0, trailing_seconds=0.14),
+        transitions.SilenceProfile(leading_seconds=0.035, trailing_seconds=0.0),
+    ]
+
+    decisions = transitions.smart_transition_decision(
+        "ffmpeg",
+        segments,
+        Path("video.mp4"),
+        cfg,
+        silence_profiles=profiles,
     )
 
     assert decisions[1]["use_crossfade"] is True
-    assert decisions[1]["overlap_seconds"] == pytest.approx(expected_overlap, abs=1e-6)
-    assert decisions[1]["overlap_ratio"] == pytest.approx(expected_overlap / cfg.crossfade_sec, rel=0.05)
+    assert decisions[1]["overlap_seconds"] == pytest.approx(0.045, rel=1e-2)
+
+
+def test_smart_minimum_fades_applied_when_no_silence():
+    cfg = transitions.TransitionConfig(
+        mode="smart",
+        crossfade_sec=0.18,
+        fade_default_sec=0.12,
+        fade_fallback_sec=0.06,
+        min_clip_ratio=0.25,
+    )
+    segments = [_make_segment(0, 0.0, 1.2), _make_segment(1, 1.2, 2.4)]
+    profiles = [
+        transitions.SilenceProfile(leading_seconds=0.0, trailing_seconds=0.0),
+        transitions.SilenceProfile(leading_seconds=0.0, trailing_seconds=0.0),
+    ]
+
+    decisions = transitions.smart_transition_decision(
+        "ffmpeg",
+        segments,
+        Path("video.mp4"),
+        cfg,
+        silence_profiles=profiles,
+    )
+
+    first_in, first_out = transitions.build_audio_fades(
+        segments[0],
+        cfg,
+        is_first=True,
+        is_last=False,
+        prev_overlap=None,
+        next_overlap=None,
+        smart_decision=decisions[0],
+    )
+
+    second_in, second_out = transitions.build_audio_fades(
+        segments[1],
+        cfg,
+        is_first=False,
+        is_last=True,
+        prev_overlap=None,
+        next_overlap=None,
+        smart_decision=decisions[1],
+    )
+
+    expected_micro = max(
+        transitions.SMART_EDGE_ALLOWANCE_SEC - transitions.FADE_PROFILE_GUARD_SEC,
+        0.0,
+    )
+    assert first_out == pytest.approx(expected_micro, rel=1e-2)
+    assert second_in == pytest.approx(expected_micro, rel=1e-2)
+    assert decisions[0]["fade_out_allowance"] >= transitions.SMART_EDGE_ALLOWANCE_SEC * 0.99
+    assert decisions[1]["min_fade_in"] >= transitions.SMART_MIN_FADE_SEC
 
 
 def test_render_video_with_cuts_collects_transition_debug(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):

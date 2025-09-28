@@ -5,7 +5,7 @@ import logging
 import subprocess
 from dataclasses import asdict
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .audio_transitions import (
     LoudnessCache,
@@ -17,6 +17,7 @@ from .audio_transitions import (
     collect_silence_profiles,
     concat_tracks,
     get_ffmpeg_curve,
+    MIN_CLICK_FADE_SEC,
     smart_transition_decision,
     SilenceProfile,
 )
@@ -26,6 +27,12 @@ from .types import CutSpan
 LOGGER = logging.getLogger(__name__)
 
 FFMPEG_BIN = "ffmpeg"
+
+BREATH_PADDING_SEC = 0.1
+"""Extra audio (seconds) preserved around cut boundaries to avoid abrupt pacing."""
+
+WORD_GUARD_SEC = 0.05
+"""Minimum safety window kept around transcript word boundaries."""
 
 
 def extract_audio(
@@ -76,13 +83,60 @@ def compute_keep_segments(
     cuts: Iterable[CutSpan],
     duration: float,
     min_duration: float = 0.05,
+    breath_padding_sec: float = BREATH_PADDING_SEC,
+    breath_max_cut_sec: Optional[float] = None,
+    word_boundaries: Optional[Sequence[Tuple[float, float]]] = None,
+    word_guard_sec: float = WORD_GUARD_SEC,
 ) -> List[tuple[float, float]]:
     keep: List[tuple[float, float]] = []
     cursor = 0.0
     for cut in normalize_cuts(cuts, duration):
-        if cut.start - cursor >= min_duration:
-            keep.append((cursor, cut.start))
-        cursor = max(cursor, cut.end)
+        left_shrink = 0.0
+        right_shrink = 0.0
+        if (
+            cut.duration > 0.0
+            and breath_padding_sec > 0.0
+            and (breath_max_cut_sec is None or cut.duration <= breath_max_cut_sec)
+        ):
+            left_shrink = min(breath_padding_sec, cut.duration / 2.0)
+            right_shrink = min(breath_padding_sec, cut.duration - left_shrink)
+
+        adjusted_start = min(max(cut.start + left_shrink, cursor), cut.end)
+        adjusted_end = max(min(cut.end - right_shrink, duration), adjusted_start)
+
+        if word_boundaries and word_guard_sec > 0.0:
+            prev_end_candidates = [end for _, end in word_boundaries if end <= adjusted_start + 1e-3]
+            next_start_candidates = [start for start, _ in word_boundaries if start >= adjusted_end - 1e-3]
+
+            if prev_end_candidates:
+                prev_end = max(prev_end_candidates)
+                min_start = prev_end + word_guard_sec
+                if min_start < adjusted_end:
+                    adjusted_start = max(adjusted_start, min_start)
+            if next_start_candidates:
+                next_start = min(next_start_candidates)
+                max_end = next_start - word_guard_sec
+                if max_end > adjusted_start:
+                    adjusted_end = min(adjusted_end, max_end)
+
+            if next_start_candidates and prev_end_candidates and adjusted_end <= adjusted_start:
+                prev_end = max(prev_end_candidates)
+                next_start = min(next_start_candidates)
+                span = max(next_start - prev_end, 0.0)
+                if span > 2e-3:
+                    guard = max(min(word_guard_sec, span / 2 - 1e-3), 0.0)
+                    adjusted_start = max(cut.start, prev_end + guard)
+                    adjusted_end = min(cut.end, next_start - guard)
+                else:
+                    adjusted_start = cut.start
+                    adjusted_end = cut.end
+
+        adjusted_start = max(min(adjusted_start, duration), cursor)
+        adjusted_end = max(min(adjusted_end, duration), adjusted_start)
+
+        if adjusted_start - cursor >= min_duration:
+            keep.append((cursor, adjusted_start))
+        cursor = max(cursor, adjusted_end)
     if duration - cursor >= min_duration:
         keep.append((cursor, duration))
     return keep
@@ -196,6 +250,7 @@ def render_video_with_cuts(
             is_last,
             prev_overlap=prev_overlap,
             next_overlap=next_overlap,
+            smart_decision=smart_decisions.get(i) if smart_decisions else None,
         )
 
         base_filters = []
@@ -258,8 +313,15 @@ def render_video_with_cuts(
         )
         curve = get_ffmpeg_curve(transition_cfg.curve)
         fade_label = f"{trim_label}_fade"
+        fade_in_d = max(min(overlay.overlap / 2.0, overlay.overlap), MIN_CLICK_FADE_SEC)
+        fade_out_start = max(overlay.overlap - fade_in_d, 0.0)
+
+        fade_mid_label = f"{trim_label}_fadein"
         filter_parts.append(
-            f"[{trim_label}]afade=t=in:d={overlay.overlap:.3f}:curve={curve}[{fade_label}]"
+            f"[{trim_label}]afade=t=in:d={fade_in_d:.3f}:curve={curve}[{fade_mid_label}]"
+        )
+        filter_parts.append(
+            f"[{fade_mid_label}]afade=t=out:st={fade_out_start:.3f}:d={fade_in_d:.3f}:curve={curve}[{fade_label}]"
         )
         delay_ms = max(int(round(overlay.start_time * 1000)), 0)
         overlay_label = f"ov{idx}"

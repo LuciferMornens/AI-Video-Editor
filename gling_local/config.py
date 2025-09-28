@@ -23,6 +23,7 @@ class PipelineConfig(BaseModel):
         "openai_whisper",
         "external",
         "deepgram_nova",
+        "assemblyai",
     ] = "faster_whisper"
     whisper_model_size: str = "medium"
     openai_api_key: Optional[str] = None
@@ -34,6 +35,13 @@ class PipelineConfig(BaseModel):
     deepgram_utterances: bool = True
     deepgram_utt_split: float | None = 0.8
     deepgram_utterance_window_min_duration: float = 1.0
+    assemblyai_api_key: Optional[str] = None
+    assemblyai_model: str = "best"
+    assemblyai_speaker_labels: bool = True
+    assemblyai_format_text: bool = True
+    assemblyai_punctuate: bool = True
+    assemblyai_disfluencies: bool = True
+    assemblyai_language_detection: bool = True
     filler_words: List[str] = Field(
         default_factory=lambda: [
             "um",
@@ -163,6 +171,20 @@ class PipelineConfig(BaseModel):
                 kwargs["deepgram_utterance_window_min_duration"] = float(env_val)
             except ValueError:
                 pass
+        if env_val := getenv("ASSEMBLYAI_API_KEY"):
+            kwargs["assemblyai_api_key"] = env_val
+        if env_val := getenv("GLING_ASSEMBLYAI_MODEL"):
+            kwargs["assemblyai_model"] = env_val
+        if env_val := getenv("GLING_ASSEMBLYAI_SPEAKER_LABELS"):
+            kwargs["assemblyai_speaker_labels"] = env_val.lower() in {"1", "true", "yes", "on"}
+        if env_val := getenv("GLING_ASSEMBLYAI_FORMAT_TEXT"):
+            kwargs["assemblyai_format_text"] = env_val.lower() in {"1", "true", "yes", "on"}
+        if env_val := getenv("GLING_ASSEMBLYAI_PUNCTUATE"):
+            kwargs["assemblyai_punctuate"] = env_val.lower() in {"1", "true", "yes", "on"}
+        if env_val := getenv("GLING_ASSEMBLYAI_DISFLUENCIES"):
+            kwargs["assemblyai_disfluencies"] = env_val.lower() in {"1", "true", "yes", "on"}
+        if env_val := getenv("GLING_ASSEMBLYAI_LANGUAGE_DETECTION"):
+            kwargs["assemblyai_language_detection"] = env_val.lower() in {"1", "true", "yes", "on"}
         if env_val := getenv("GLING_LLM_PROVIDER"):
             kwargs["llm_provider"] = env_val
         if env_val := getenv("GLING_LLM_MODEL"):

@@ -3,7 +3,7 @@
 This repository provides a local-first replica of the core productivity features offered by [gling.ai](https://www.gling.ai/): automatic transcription, filler-word and silence removal, LLM-assisted script polish, and b-roll cue suggestions. Everything runs on your workstation so you can keep creative workflows private.
 
 ## Features
-- High-quality transcription via Deepgram Nova (smart format + filler capture) with optional local `faster-whisper` or OpenAI fallback.
+- High-quality transcription via Deepgram Nova (smart format + filler capture), AssemblyAI (cloud diarization + formatting), or local `faster-whisper`, with optional OpenAI fallback.
 - Intelligent cut detection that combines filler-word patterns and adaptive silence removal.
 - Automatic render using `ffmpeg` with configurable fade, crossfade, and smart policies plus optional loudness matching.
 - Creative assists: AI-generated title ideas and b-roll search prompts with optional Pexels lookup.
@@ -30,7 +30,8 @@ cp .env.example .env  # then edit with your keys/preferences
 ### Environment
 Set environment variables to select providers:
 ```bash
-export GLING_TRANSCRIPTION_PROVIDER=deepgram_nova    # set faster_whisper if you prefer local inference
+export GLING_TRANSCRIPTION_PROVIDER=assemblyai       # set deepgram_nova, faster_whisper, or openai_whisper as needed
+# Deepgram-specific overrides (only used when provider=deepgram_nova)
 export DEEPGRAM_API_KEY=dg-...                       # required for Deepgram Nova
 export GLING_DEEPGRAM_MODEL=nova-3                   # pick nova-2, nova-3, or domain-specific models
 export GLING_DEEPGRAM_SMART_FORMAT=true              # auto casing + punctuation
@@ -58,6 +59,15 @@ export GLING_LLM_CUT_EXTEND_SEC=1.0                # window padding for cuts
 export GLING_LOG_LEVEL=DEBUG                       # capture detailed traces
 export GLING_LOG_TO_STDOUT=true                    # mirror logs in console
 export PEXELS_API_KEY=your-key                     # optional b-roll
+
+# AssemblyAI-specific overrides (only used when provider=assemblyai)
+export ASSEMBLYAI_API_KEY=your-assemblyai-key
+export GLING_ASSEMBLYAI_MODEL=best                 # best, nano, or any supported AssemblyAI model
+export GLING_ASSEMBLYAI_SPEAKER_LABELS=true        # enable diarization metadata
+export GLING_ASSEMBLYAI_FORMAT_TEXT=true           # smart casing + punctuation
+export GLING_ASSEMBLYAI_PUNCTUATE=true             # fallback punctuation toggle
+export GLING_ASSEMBLYAI_DISFLUENCIES=true          # include filler/disfluency tokens
+export GLING_ASSEMBLYAI_LANGUAGE_DETECTION=true    # auto-detect source language when --language not provided
 ```
 
 ### Run via CLI

@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import logging
 import mimetypes
+from collections import Counter
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional, Sequence, Tuple
 
 from .config import PipelineConfig
 from .types import TranscriptBundle, TranscriptSegment, TranscriptWord
@@ -223,6 +224,260 @@ class DeepgramNovaProvider(TranscriptionProvider):
         )
 
 
+class AssemblyAIProvider(TranscriptionProvider):
+    def __init__(self, config: PipelineConfig) -> None:
+        try:
+            import assemblyai as aai  # type: ignore[import-not-found]
+        except ImportError as exc:  # pragma: no cover - missing optional dependency
+            raise RuntimeError("assemblyai package is required for assemblyai provider") from exc
+
+        if not config.assemblyai_api_key:
+            raise ValueError("ASSEMBLYAI_API_KEY must be set for assemblyai provider")
+
+        self.config = config
+        self._module = aai
+        self._module.settings.api_key = config.assemblyai_api_key
+        self._transcriber = aai.Transcriber()
+
+    def _build_config(self, language: Optional[str]) -> Any:
+        detection = self.config.assemblyai_language_detection
+        config_kwargs: dict[str, Any] = {
+            "speech_model": self.config.assemblyai_model,
+            "speaker_labels": self.config.assemblyai_speaker_labels,
+            "format_text": self.config.assemblyai_format_text,
+            "punctuate": self.config.assemblyai_punctuate,
+            "disfluencies": self.config.assemblyai_disfluencies,
+            "language_detection": detection,
+        }
+        if language:
+            config_kwargs["language_code"] = language
+            config_kwargs["language_detection"] = False
+        return self._module.TranscriptionConfig(**config_kwargs)
+
+    def _prepare_source(self, audio_path: Path) -> str:
+        path_str = str(audio_path)
+        if audio_path.exists() and audio_path.is_file():
+            upload = self._transcriber.upload_file(path_str)
+            return str(upload)
+        if path_str.startswith("http://") or path_str.startswith("https://"):
+            return path_str
+        return path_str
+
+    def _infer_time_divisor(self, words: Sequence[Any], duration_hint: float) -> float:
+        max_value = 0.0
+        for word in words:
+            val = float(getattr(word, "end", 0.0) or 0.0)
+            if val > max_value:
+                max_value = val
+        if max_value <= 0.0:
+            return 1.0
+        if duration_hint > 0.0 and max_value > duration_hint * 10.0:
+            return 1000.0
+        if max_value > 10000.0:
+            return 1000.0
+        return 1.0
+
+    def _convert_timestamp(self, value: Any, divisor: float, default: float = 0.0) -> float:
+        if value is None:
+            return default
+        try:
+            return float(value) / divisor
+        except (TypeError, ValueError):
+            return default
+
+    def _build_transcript_words(
+        self, raw_words: Sequence[Any], divisor: float
+    ) -> Tuple[List[TranscriptWord], List[Optional[str]]]:
+        converted: List[TranscriptWord] = []
+        speakers: List[Optional[str]] = []
+        for word in raw_words:
+            text = getattr(word, "text", "").strip()
+            if not text:
+                continue
+            start = self._convert_timestamp(getattr(word, "start", None), divisor)
+            end = self._convert_timestamp(getattr(word, "end", None), divisor, default=start)
+            confidence_raw = getattr(word, "confidence", None)
+            confidence = float(confidence_raw) if confidence_raw is not None else None
+            converted.append(
+                TranscriptWord(
+                    start=start,
+                    end=end,
+                    text=text,
+                    confidence=confidence,
+                )
+            )
+            speaker = getattr(word, "speaker", None) or getattr(word, "speaker_label", None)
+            speakers.append(speaker)
+        return converted, speakers
+
+    def _majority_speaker(self, speakers: Sequence[Optional[str]]) -> Optional[str]:
+        labels = [speaker for speaker in speakers if speaker]
+        if not labels:
+            return None
+        counter = Counter(labels)
+        return counter.most_common(1)[0][0]
+
+    def _make_segment(
+        self,
+        words: List[TranscriptWord],
+        speakers: Sequence[Optional[str]],
+        index: int,
+        prefix: str = "aai-utt",
+    ) -> TranscriptSegment:
+        text = " ".join(word.text for word in words).strip()
+        speaker = self._majority_speaker(speakers)
+        return TranscriptSegment(
+            start=words[0].start,
+            end=words[-1].end,
+            text=text,
+            words=words,
+            speaker=speaker,
+            utterance_id=f"{prefix}-{index:04d}",
+        )
+
+    def _chunk_words(
+        self,
+        words: List[TranscriptWord],
+        speakers: List[Optional[str]],
+        prefix: str = "aai-utt",
+    ) -> List[TranscriptSegment]:
+        if not words:
+            return []
+        gap_threshold = max(self.config.min_pause_duration_sec, 0.6)
+        max_duration_setting = self.config.llm_cut_max_duration or 0.0
+        max_duration = max(max_duration_setting, 15.0)
+        segments: List[TranscriptSegment] = []
+        current_words: List[TranscriptWord] = [words[0]]
+        current_speakers: List[Optional[str]] = [speakers[0] if speakers else None]
+        segment_start = words[0].start
+        previous_end = words[0].end
+        segment_index = 0
+
+        for idx in range(1, len(words)):
+            word = words[idx]
+            speaker = speakers[idx] if idx < len(speakers) else None
+            gap = word.start - previous_end
+            duration = word.end - segment_start
+            if gap >= gap_threshold or duration >= max_duration:
+                segments.append(
+                    self._make_segment(current_words, current_speakers, segment_index, prefix)
+                )
+                segment_index += 1
+                current_words = [word]
+                current_speakers = [speaker]
+                segment_start = word.start
+            else:
+                current_words.append(word)
+                current_speakers.append(speaker)
+            previous_end = word.end
+
+        if current_words:
+            segments.append(self._make_segment(current_words, current_speakers, segment_index, prefix))
+
+        return segments
+
+    def _ensure_granularity(
+        self,
+        segments: List[TranscriptSegment],
+        words: List[TranscriptWord],
+        speakers: List[Optional[str]],
+    ) -> List[TranscriptSegment]:
+        if not words:
+            return segments
+        if not segments or len(segments) == 1:
+            return self._chunk_words(words, speakers)
+        max_duration_setting = self.config.llm_cut_max_duration or 0.0
+        max_duration = max(max_duration_setting, 15.0)
+        refined: List[TranscriptSegment] = []
+        for segment in segments:
+            duration = segment.end - segment.start
+            if duration <= max_duration or not segment.words:
+                refined.append(segment)
+                continue
+            segment_words = segment.words
+            segment_speakers = [segment.speaker] * len(segment_words)
+            refined.extend(
+                self._chunk_words(
+                    segment_words,
+                    segment_speakers,
+                    segment.utterance_id or "aai-utt",
+                )
+            )
+        refined.sort(key=lambda seg: seg.start)
+        return refined
+
+    def transcribe(self, audio_path: Path, language: Optional[str] = None) -> TranscriptBundle:
+        config = self._build_config(language)
+        source = self._prepare_source(audio_path)
+
+        try:
+            transcript = self._transcriber.transcribe(source, config=config)
+        except Exception as exc:  # pragma: no cover - network dependency
+            LOGGER.error("AssemblyAI transcription failed: %s", exc)
+            fallback = FasterWhisperProvider(self.config.whisper_model_size)
+            return fallback.transcribe(audio_path, language=language)
+
+        status_error = "error"
+        status_enum = getattr(self._module, "TranscriptionStatus", None)
+        if status_enum is not None:
+            status_error = getattr(status_enum, "error", status_error)
+        if getattr(transcript, "status", None) == status_error:
+            LOGGER.error("AssemblyAI transcription returned error: %s", getattr(transcript, "error", "unknown"))
+            fallback = FasterWhisperProvider(self.config.whisper_model_size)
+            return fallback.transcribe(audio_path, language=language)
+
+        all_raw_words = getattr(transcript, "words", None) or []
+        duration_hint = float(getattr(transcript, "audio_duration", 0.0) or 0.0)
+        divisor = self._infer_time_divisor(all_raw_words, duration_hint)
+        all_words, all_speakers = self._build_transcript_words(all_raw_words, divisor)
+
+        segments: List[TranscriptSegment] = []
+        utterances = getattr(transcript, "utterances", None) or []
+        for idx, utterance in enumerate(utterances):
+            raw_utt_words = getattr(utterance, "words", None) or []
+            utt_words, utt_speakers = self._build_transcript_words(raw_utt_words, divisor)
+            if not utt_words:
+                continue
+            text = getattr(utterance, "text", "").strip()
+            if not text:
+                text = " ".join(word.text for word in utt_words)
+            start = self._convert_timestamp(getattr(utterance, "start", None), divisor, default=utt_words[0].start)
+            end = self._convert_timestamp(getattr(utterance, "end", None), divisor, default=utt_words[-1].end)
+            utterance_id = getattr(utterance, "id", None) or f"aai-utt-{idx:04d}"
+            speaker = getattr(utterance, "speaker", None)
+
+            segments.append(
+                TranscriptSegment(
+                    start=start,
+                    end=end,
+                    text=text,
+                    words=utt_words,
+                    speaker=speaker,
+                    utterance_id=str(utterance_id),
+                )
+            )
+
+        segments = self._ensure_granularity(segments, all_words, all_speakers)
+
+        if not segments:
+            LOGGER.warning("AssemblyAI transcription returned no segments; falling back to faster_whisper")
+            fallback = FasterWhisperProvider(self.config.whisper_model_size)
+            return fallback.transcribe(audio_path, language=language)
+
+        segments.sort(key=lambda seg: seg.start)
+        duration = float(getattr(transcript, "audio_duration", 0.0) or 0.0)
+        if duration <= 0.0 and segments:
+            duration = segments[-1].end
+
+        language_code = getattr(transcript, "language_code", None)
+
+        return TranscriptBundle(
+            duration=duration,
+            language=language_code or language or "unknown",
+            segments=segments,
+        )
+
+
 class ExternalProvider(TranscriptionProvider):
     def __init__(self, endpoint: str, api_key: Optional[str] = None) -> None:
         import httpx
@@ -273,6 +528,8 @@ def build_transcriber(config: PipelineConfig) -> TranscriptionProvider:
         return OpenAIWhisperProvider(api_key=config.openai_api_key)
     if config.transcription_provider == "deepgram_nova":
         return DeepgramNovaProvider(config)
+    if config.transcription_provider == "assemblyai":
+        return AssemblyAIProvider(config)
     if config.transcription_provider == "external":
         from os import getenv
 
@@ -288,6 +545,7 @@ __all__ = [
     "FasterWhisperProvider",
     "OpenAIWhisperProvider",
     "DeepgramNovaProvider",
+    "AssemblyAIProvider",
     "ExternalProvider",
     "build_transcriber",
 ]

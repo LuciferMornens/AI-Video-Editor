@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import array
 import wave
+from pathlib import Path
 
 import pytest
 
@@ -195,6 +196,50 @@ def test_refine_filler_cuts_with_audio_extends_trailing_fillers(tmp_path):
     assert refined_cut.end == pytest.approx(0.84, abs=0.02)
     assert refined_cut.end > cut.end
     assert refined_cut.end <= 1.0
+
+
+def test_refine_filler_cuts_with_audio_preserves_adjacent_speech():
+    sample_rate = 16000
+    samples = array.array("h")
+
+    def add_segment(amplitude: int, duration: float) -> None:
+        count = max(1, int(round(duration * sample_rate)))
+        samples.extend([amplitude] * count)
+
+    add_segment(11000, 0.4)  # preceding speech
+    add_segment(9000, 0.3)  # filler span
+    add_segment(12000, 0.5)  # immediate speech with no pause
+
+    words = [
+        TranscriptWord(start=0.0, end=0.4, text="hi"),
+        TranscriptWord(start=0.4, end=0.7, text="um"),
+        TranscriptWord(start=0.7, end=1.2, text="access"),
+    ]
+    segment = TranscriptSegment(start=0.0, end=1.2, text="hi um access", words=words)
+    bundle = _bundle_from_segments(segment)
+
+    cut = CutSpan(start=0.4, end=0.7, reason="filler:um")
+    config = PipelineConfig(
+        filler_waveform_expand=True,
+        filler_waveform_threshold_db=-40.0,
+        filler_waveform_min_silence_sec=0.02,
+        filler_waveform_max_extra_sec=0.25,
+        filler_waveform_window_sec=0.25,
+    )
+
+    refined = edit_logic.refine_filler_cuts_with_audio(
+        bundle,
+        Path("dummy.wav"),
+        [cut],
+        config,
+        audio_cache=(sample_rate, samples),
+    )
+
+    assert len(refined) == 1
+    refined_cut = refined[0]
+    tolerance = 1.0 / sample_rate
+    assert refined_cut.start == pytest.approx(cut.start, abs=tolerance)
+    assert refined_cut.end == pytest.approx(cut.end, abs=tolerance)
 
 
 def test_refine_pause_cuts_with_audio_filters_non_silence(tmp_path):

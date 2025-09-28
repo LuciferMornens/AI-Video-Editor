@@ -376,21 +376,25 @@ def _expand_start_index(
     silence_samples: int,
 ) -> int:
     search_idx = max(limit_idx, start_idx - max_extra)
-    loud_idx = start_idx
-    silence_run = 0
-    seen_loud = False
+    quiet_run = 0
+    candidate = start_idx
+    seen_quiet = False
+
     for idx in range(start_idx - 1, search_idx - 1, -1):
         amplitude = abs(samples[idx])
-        if amplitude > threshold:
-            loud_idx = idx
-            silence_run = 0
-            seen_loud = True
+        if amplitude <= threshold:
+            quiet_run += 1
+            if quiet_run >= silence_samples:
+                seen_quiet = True
         else:
-            if seen_loud:
-                silence_run += 1
-                if silence_run >= silence_samples:
-                    return max(search_idx, loud_idx)
-    return max(search_idx, loud_idx if seen_loud else start_idx)
+            if seen_quiet:
+                break
+            candidate = idx
+            quiet_run = 0
+    if not seen_quiet:
+        return start_idx
+
+    return max(search_idx, candidate)
 
 
 def _expand_end_index(
@@ -402,23 +406,28 @@ def _expand_end_index(
     silence_samples: int,
 ) -> int:
     search_limit = min(limit_idx, end_idx + max_extra)
-    loud_idx = end_idx
-    silence_run = 0
-    seen_loud = False
+    quiet_run = 0
+    candidate = end_idx
+    seen_quiet = False
     idx = end_idx
+
     while idx < search_limit:
         amplitude = abs(samples[idx])
-        if amplitude > threshold:
-            loud_idx = idx
-            silence_run = 0
-            seen_loud = True
+        if amplitude <= threshold:
+            quiet_run += 1
+            if quiet_run >= silence_samples:
+                seen_quiet = True
         else:
-            if seen_loud:
-                silence_run += 1
-                if silence_run >= silence_samples:
-                    return min(search_limit, loud_idx + 1)
+            if seen_quiet:
+                break
+            candidate = idx + 1
+            quiet_run = 0
         idx += 1
-    return min(search_limit, loud_idx + 1 if seen_loud else end_idx)
+
+    if not seen_quiet:
+        return end_idx
+
+    return min(search_limit, max(candidate, end_idx))
 
 
 def refine_filler_cuts_with_audio(

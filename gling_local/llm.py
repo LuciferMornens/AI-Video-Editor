@@ -172,7 +172,7 @@ class OpenAILLMClient(LLMClient):
             "Never rewrite or paraphrase surviving audio; either keep the original words exactly or remove the entire span. "
             "Every removal must start and end on a natural boundary (silence, breath, or punctuation) so the remaining audio plays seamlessly. "
             "Treat the provided transcript timestamps as ground truth down to the millisecond: your start/end values must map precisely to the source. "
-            "Preserve all critical information, claims, and context; if you are unsure whether a line is essential, keep it."
+            "Preserve hard facts, promises, and legal commitments; otherwise favour bold edits—if a stretch feels weak, redundant, or lowers confidence, cut the entire stretch so the final narration plays like the single best take."
         )
         if config.llm_additional_prompt:
             system_prompt = f"{system_prompt} {config.llm_additional_prompt.strip()}"
@@ -214,8 +214,10 @@ class OpenAILLMClient(LLMClient):
             "1. Identify contiguous spans where removing them improves professionalism—crisper storytelling, stronger flow, or removal of obvious errors. Classify each with a short reason such as 'redundancy', 'rambling', 'filler', 'mistake', or 'pacing', and include a numeric confidence between 0 and 1 (>=0.95).\n"
             "2. Keep every remaining word exactly as spoken; do NOT rewrite, paraphrase, or alter wording outside of removed spans.\n"
             "3. Provide start/end timestamps with full precision (two decimals minimum) that align to the transcript. Land on actual pauses or breaths; never cut mid-word.\n"
-            "4. Only propose removals you are ≥0.95 confident will improve the final cut. If unsure, leave it in place.\n"
+            "4. Only propose removals you are ≥0.95 confident will improve the final cut. If you believe a section sounds weak or undermines credibility, prefer removing the whole span rather than keeping even part of it.\n"
             "5. Optional clean_script: only include it if you can reproduce the kept transcript verbatim (minus removed spans). Otherwise, return an empty string.\n"
+            "- Merge adjacent weak sentences into one window when they belong to the same problematic beat.\n"
+            "- Facts, numbers, and unique promises must stay; everything else is expendable if dropping it results in a tighter narrative.\n"
             "{single_word_rule}\n"
             "- Stay within the removal budget; if cuts would exceed it, keep the lower-impact sections.\n"
             "- We will snap your boundaries to the nearest safe pause within ±{snap_window:.2f}s. If we cannot find one, the cut will be discarded.\n"

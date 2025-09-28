@@ -23,3 +23,5 @@ runs/
 .vscode/
 .idea/
 
+rwm_artifacts/
+rwm.db
